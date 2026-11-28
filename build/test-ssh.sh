@@ -23,4 +23,12 @@ if docker exec "$NAME" grep -q '^AllowTcpForwarding no' /config/sshd/sshd_config
   docker exec "$NAME" sed -i 's/^AllowTcpForwarding no/AllowTcpForwarding yes/' /config/sshd/sshd_config
   docker restart "$NAME" >/dev/null
 fi
+# Wait for sshd's banner, not just the port: docker's proxy accepts on 2223 before sshd listens, so a test
+# arriving early connects and is hung up on before any identification string (CI run 46156795165).
+ready=
+for _ in $(seq 1 30); do
+  if timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2223 && head -c 4 <&3' 2>/dev/null | grep -q '^SSH-'; then ready=1; break; fi
+  sleep 1
+done
+[ -n "$ready" ] || { echo "ssh bastion on 127.0.0.1:2223 never sent an SSH banner" >&2; exit 1; }
 echo "ssh bastion: bearing@127.0.0.1:2223 (password sshpass) -> bearing-mariadb-test:3306"

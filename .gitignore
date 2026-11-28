@@ -27,3 +27,4 @@ tasks/todo.md
 
 # Test run artifacts (VSTest results / blame-hang dumps)
 TestResults/
+/.claude/analytics.json
