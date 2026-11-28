@@ -51,6 +51,8 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         _ctx.Sessions.LiveChanged += OnSessionLiveChanged;
         _ctx.Sessions.LinkChanged += OnServerLinkChanged;
         _ctx.Sessions.TunnelLost += key => Dispatcher.UIThread.Post(() => _ = OnTunnelLostAsync(key));
+        // A mode override (the bar's dropdown, transaction.toggleMode) changes every tab on that connection.
+        _ctx.CommitModes.Changed += RefreshTabCommitModes;
 
         // The tree's shape is a stored preference (#132), so it survives a restart and reaches the panel from
         // either end: this toggle, or the same setting in the settings window.
@@ -177,6 +179,21 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     private void ToggleSchemaTreeMode()
         => SchemaTreeMode = SchemaTreeMode == SchemaTreeMode.Full ? SchemaTreeMode.Simple : SchemaTreeMode.Full;
 
+    /// <summary>The View menu's two radio items: pick a shape outright (a toggle would flip the checked one).</summary>
+    [RelayCommand]
+    private void SetSchemaTreeMode(SchemaTreeMode mode) => SchemaTreeMode = mode;
+
+    /// <summary>
+    /// Whether the connection filter box is showing (docs/redesign SPEC §3.3: filter on demand). Closing it
+    /// clears the filter — a filter you can no longer see must not keep hiding connections.
+    /// </summary>
+    [ObservableProperty] private bool _isConnectionFilterOpen;
+
+    partial void OnIsConnectionFilterOpenChanged(bool value)
+    {
+        if (!value) ConnectionFilter = "";
+    }
+
     partial void OnSchemaTreeModeChanged(SchemaTreeMode value)
     {
         // Write through only when this is news to the store: the setter also runs when the settings window
@@ -268,7 +285,15 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     private void RefreshTabConnectionState(EditorTabViewModel tab)
         => tab.ConnectionState = ReferenceEquals(tab, Selected) && State == ConnectionState.Connecting
             ? ConnectionState.Connecting
-            : IsTabServerLinked(tab) ? ConnectionState.Connected : ConnectionState.Disconnected;
+            : ServerState(tab.ConnectionId);
+
+    /// <summary>Connected when linked, Failed when the latest attempt failed, otherwise Disconnected. The one
+    /// derivation every indicator uses, so the tab, the bar's beacon and the tree row agree.</summary>
+    private ConnectionState ServerState(Guid? connectionId)
+        => connectionId is not { } id ? ConnectionState.Disconnected
+            : _ctx.Sessions.IsLinked(id) ? ConnectionState.Connected
+            : _ctx.Sessions.LastConnectFailed(id) ? ConnectionState.Failed
+            : ConnectionState.Disconnected;
 
     /// <summary>Push "is this server linked" onto every schema-tree server row. Same question as the per-tab
     /// beacon now, and deliberately so — the node <i>is</i> the server, the databases are its children, and
@@ -278,9 +303,7 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     private void RefreshServerNodeState()
     {
         foreach (var node in _nodes.Values)
-            node.ConnectionState = _ctx.Sessions.IsLinked(node.Connection.Id)
-                ? ConnectionState.Connected
-                : ConnectionState.Disconnected;
+            node.ConnectionState = ServerState(node.Connection.Id);
     }
 
     /// <summary>True when this tab's <i>server</i> is linked — not when the pool for the database it happens
@@ -436,11 +459,11 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     /// <summary>Environment hex of the selected tab's connection (null = untagged/none). Drives the accent.</summary>
     public string? ActiveConnectionColor => Selected?.ConnectionColor;
 
-    // ---- connection status (toolbar / status-bar indicator) -----------------------------------
+    // ---- connection status (the connection bar's beacon) ----------------------------------------
 
-    /// <summary>Server-link state of the selected tab's connection. Drives the toolbar and status-bar beacon,
-    /// its label, and the colour of the power toggle beside it — all on the Status.* palette, never the
-    /// connection's environment hue (see ConnectionStatusView).</summary>
+    /// <summary>Server-link state of the selected tab's connection. Drives the connection bar's beacon and the
+    /// picker's tooltip and Connect/Disconnect item — on the Status.* palette, never the connection's
+    /// environment hue (§9.3a).</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(StatusLabel))]
     [NotifyPropertyChangedFor(nameof(StatusTip))]
@@ -453,6 +476,7 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     {
         ConnectionState.Connected => "Connected",
         ConnectionState.Connecting => "Connecting…",
+        ConnectionState.Failed => "Connection failed",
         _ => "Disconnected",
     };
 
@@ -498,12 +522,55 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     // between the linked and broken chain glyphs, and the power toggle that replaced them is one mark in
     // every state.
     public bool IsConnecting => State == ConnectionState.Connecting;
-    public bool IsDisconnected => State == ConnectionState.Disconnected;
+    public bool IsDisconnected => State is ConnectionState.Disconnected or ConnectionState.Failed;
+
+    /// <summary>The connection bar picker's tooltip: state and safety settings (<see cref="StatusTip"/>), then
+    /// what the control does.</summary>
+    public string PickerTip => SelectedTabConnection is null
+        ? "Choose a connection for this tab"
+        : $"{StatusTip} · switch connection or database, disconnect";
+
+    /// <summary>The picker's accessible name: "Connection: prod - main, database: pagila. Connected".</summary>
+    public string PickerAccessibleName => SelectedTabConnection is { } c
+        ? $"Connection: {c.Name}, database: {SelectedTabDatabase ?? c.Database}. {StatusLabel}"
+        : "Connection: none";
+
+    /// <summary>The status bar's environment name ("Production"), or null when the tab's connection is untagged
+    /// (docs/redesign SPEC §3.8).</summary>
+    public string? ActiveEnvironmentLabel => Selected?.EnvironmentLabel;
+
+    /// <summary>
+    /// The status bar's safety note for the selected tab's connection — derived from its settings, never from
+    /// the environment's name: read-only refuses writes (§1.9), confirmation asks (§1.2). Null when neither is
+    /// on. SPEC §3.8 shows "Writes ask before running" on production; this says the same wherever it is true.
+    /// </summary>
+    public string? SafetyNote => (Selected is { } tab ? _ctx.EffectiveConnection(tab) : null) switch
+    {
+        null => null,
+        var info when SessionPolicy.IsReadOnly(info) => "Read-only · writes are refused",
+        { RequireWriteConfirmation: true } => "Writes ask before running",
+        _ => null,
+    };
+
+    /// <summary>The picker's and the status bar's strings derive from properties raised all over this class;
+    /// raising them here keeps every one of those call sites unaware of either.</summary>
+    protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.PropertyName is nameof(StatusTip) or nameof(StatusLabel) or nameof(SelectedTabConnection) or nameof(SelectedTabDatabase))
+        {
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(PickerTip)));
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(PickerAccessibleName)));
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(ActiveEnvironmentLabel)));
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(SafetyNote)));
+        }
+    }
 
     public string ToggleTip => State switch
     {
         ConnectionState.Connected => "Disconnect from server",
         ConnectionState.Connecting => "Cancel connecting",
+        ConnectionState.Failed => "Reconnect",
         _ => "Connect to server",
     };
 
@@ -523,9 +590,9 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     /// <summary>Set <see cref="State"/> from whether the tab's <i>server</i> is linked right now (called on
     /// tab/connection/database changes, before a fresh connect flips it to Connecting).</summary>
     private void SyncStateFromLink(EditorTabViewModel? tab)
-        => State = tab is not null && IsTabServerLinked(tab)
-            ? ConnectionState.Connected
-            : ConnectionState.Disconnected;
+        => State = tab is null ? ConnectionState.Disconnected
+            : IsTabServerLinked(tab) ? ConnectionState.Connected
+            : ServerState(tab.ConnectionId);
 
     /// <summary>Toolbar chain toggle: Connect when disconnected, Cancel while connecting, Disconnect when
     /// connected. Connect reuses <see cref="ConnectAsync"/>; disconnect drops <i>every</i> database's session
@@ -541,6 +608,7 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         switch (State)
         {
             case ConnectionState.Disconnected:
+            case ConnectionState.Failed:
                 if (tab is not null) await ConnectAsync(tab, isExplicit: true);
                 break;
             case ConnectionState.Connecting:
@@ -684,8 +752,20 @@ public sealed partial class ConnectionsViewModel : ObservableObject
             : SessionPolicy.IsReadOnly(info) ? $"{info.Name} · read-only"
             : info.Name;
         tab.ConnectionColor = info?.EnvironmentColor;
+        tab.ConnectionName = info?.Name;
+        tab.ConnectionEnvironment = string.IsNullOrWhiteSpace(info?.Environment) ? null : info!.Environment!.Trim();
+        tab.IsManualCommit = info is not null && _ctx.CommitModes.IsManualCommit(info);
+        tab.IsConnectionReadOnly = info is not null && SessionPolicy.IsReadOnly(info);
         tab.DatabaseName ??= info?.Database; // default the active DB to the connection's own
         RefreshTabConnectionState(tab);
+    }
+
+    /// <summary>Re-read every tab's commit mode — overrides are per connection, so one change can move many.</summary>
+    private void RefreshTabCommitModes()
+    {
+        foreach (var tab in Tabs)
+            tab.IsManualCommit = tab.ConnectionId is { } id && _ctx.FindConnection(id) is { } info
+                                 && _ctx.CommitModes.IsManualCommit(info);
     }
 
     public void SetTabConnection(EditorTabViewModel tab, Guid? id)
@@ -1646,7 +1726,8 @@ public sealed partial class ConnectionsViewModel : ObservableObject
             // A cancelled attempt surfaces here too (the session manager wraps the cancellation), so bail
             // on cancellation to leave the deliberate Disconnected state and avoid a spurious failure status.
             if (cts.IsCancellationRequested || !IsCurrentAttempt(epoch, tab)) return;
-            State = ConnectionState.Disconnected;
+            SyncStateFromLink(tab);   // Failed — or Disconnected when the prompt was dismissed
+            RefreshTabConnectionState();
             if (isExplicit) _ctx.SetStatus($"Could not connect to {info.Name}.");
         }
         catch

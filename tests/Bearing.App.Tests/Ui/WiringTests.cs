@@ -134,7 +134,7 @@ public class WiringTests : IDisposable
 
         var chevron = Chevron(shell);
         Assert.True(chevron.IsVisible, "the dropdown is the strip's permanent affordance");
-        Assert.DoesNotContain("0", chevron.Content as string ?? "");
+        Assert.Equal("", Count(chevron));
     });
 
     [Fact]
@@ -153,12 +153,52 @@ public class WiringTests : IDisposable
         var chevron = Chevron(shell);
         Assert.True(chevron.IsVisible, "40 tabs in a 700px window did not overflow");
 
-        var label = chevron.Content as string ?? "";
-        Assert.Contains("▾", label);
+        var label = Count(chevron);
+        Assert.NotNull(DrawnCaret(chevron));   // the caret is a drawn path now, not a glyph that clips
         // The number has to be a real count, not the tab total and not zero.
         var digits = new string(label.Where(char.IsDigit).ToArray());
         Assert.True(int.TryParse(digits, out var hidden), $"no count on the chevron: {label}");
         Assert.InRange(hidden, 1, workspace.Tabs.Count - 1);
+    });
+
+    /// <summary>
+    /// The count is the tabs not fully on screen, and nothing else. It used to subtract the button's width a
+    /// second time — the button is docked beside the strip, so the viewport already excludes it — and a tab
+    /// ending in the strip's last 40px was counted as hidden while plainly visible.
+    /// </summary>
+    [Fact]
+    public Task The_count_is_the_tabs_cut_off_by_the_strips_edge() => _ui.Run(async () =>
+    {
+        using var shell = await ShellHarness.ShowAsync(nameof(The_count_is_the_tabs_cut_off_by_the_strips_edge));
+        var workspace = shell.Vm.Workspace;
+        workspace.Tabs.Clear();
+        for (var i = 1; i <= 4; i++) workspace.NewTab($"-- tab {i}");
+
+        var scroll = shell.Window.GetVisualDescendants().OfType<ScrollViewer>().First(s => s.Name == "TabScroll");
+        var strip = shell.Window.GetVisualDescendants().OfType<TabStrip>().First(s => s.Name == "TabStrip");
+
+        // Find a width where some tab is fully visible but ends within 40px of the edge — the case the double
+        // reserve got wrong. Sweep rather than hard-code: tab widths follow the font.
+        var probed = false;
+        for (var width = 1000.0; width >= 500 && !probed; width -= 10)
+        {
+            shell.Window.Width = width;
+            shell.Pump();
+            Dispatcher.UIThread.RunJobs();
+            shell.Pump();
+
+            var viewport = scroll.Viewport.Width;
+            var ends = Enumerable.Range(0, strip.ItemCount)
+                .Select(i => strip.ContainerFromIndex(i)!.Bounds)
+                .Select(b => b.X + b.Width - scroll.Offset.X)
+                .ToList();
+            if (!ends.Any(e => e <= viewport && e > viewport - 40) || ends.All(e => e <= viewport)) continue;
+            probed = true;
+
+            var expected = ends.Count(e => e > viewport + 0.5);
+            Assert.Equal(expected.ToString(System.Globalization.CultureInfo.InvariantCulture), Count(Chevron(shell)));
+        }
+        Assert.True(probed, "no width put a fully visible tab in the strip's last 40px; the test proved nothing");
     });
 
     [Fact]
@@ -270,12 +310,32 @@ public class WiringTests : IDisposable
         // And the chevron is up with a sane count, so a render that succeeded by not drawing it fails here.
         var chevron = Chevron(shell);
         Assert.True(chevron.IsVisible, "the strip overflowed but no chevron appeared");
-        var digits = new string((chevron.Content as string ?? "").Where(char.IsDigit).ToArray());
+        var digits = new string(Count(chevron).Where(char.IsDigit).ToArray());
         Assert.True(int.TryParse(digits, out var hidden) && hidden > 0, "the chevron carries no count");
+    });
+
+    /// <summary>The caret is a drawn path, which has no line height of its own; the button must still be as tall
+    /// as the + beside it rather than collapsing to the path's 8px.</summary>
+    [Fact]
+    public Task The_tab_list_button_is_as_tall_as_the_new_tab_button() => _ui.Run(async () =>
+    {
+        using var shell = await ShellHarness.ShowAsync(nameof(The_tab_list_button_is_as_tall_as_the_new_tab_button));
+        shell.Pump();
+
+        var plus = shell.Window.GetVisualDescendants().OfType<Button>().First(b => b.Name == "NewTabButton");
+        Assert.True(plus.Bounds.Height > 16, $"+ is {plus.Bounds.Height}px tall");
+        Assert.Equal(plus.Bounds.Height, Chevron(shell).Bounds.Height);
     });
 
     private static Button Chevron(ShellHarness shell)
         => shell.Window.GetVisualDescendants().OfType<Button>().First(b => b.Name == "TabOverflowButton");
+
+    /// <summary>The count beside the chevron's caret, "" when none is showing.</summary>
+    private static string Count(Button chevron)
+        => chevron.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(t => t.IsVisible)?.Text ?? "";
+
+    private static Avalonia.Controls.Shapes.Path? DrawnCaret(Button chevron)
+        => chevron.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().FirstOrDefault(p => p.Stroke is not null);
 
     /// <summary>
     /// Press the strip's end button with the pointer, and return the dropdown it opened.

@@ -106,6 +106,26 @@ public class BackgroundExecutionTests : IDisposable
         Assert.Empty(toasts);
     }
 
+    /// <summary>The run's total reaches the results' own toolbar row (docs/redesign SPEC §3.7: "Result · 100 rows ·
+    /// 73 ms · Done · 157 ms"), not only the status message — stamped once the run has finished.</summary>
+    [Fact]
+    public async Task A_finished_run_stamps_its_total_on_its_results()
+    {
+        var (ctx, gated) = NewContext(out var conn);
+        var tab = new EditorTabViewModel("t") { ConnectionId = conn.Id };
+        ctx.Tabs.Add(tab);
+        ctx.SelectedTab = tab;
+        var exec = new ExecutionViewModel(ctx, dialogs: null);
+
+        var run = exec.ExecuteAsync("select 1");
+        await WaitUntil(() => gated.Started == 1);
+        gated.Release("select 1");
+        await run;
+
+        var set = Assert.Single(tab.Results);
+        Assert.StartsWith("Done · ", set.RunSummary);
+    }
+
     [Fact]
     public async Task A_query_survives_its_tab_being_dropped_and_says_the_results_were_discarded()
     {

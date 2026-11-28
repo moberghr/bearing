@@ -92,8 +92,10 @@ internal static class TabOverflow
     /// </para>
     /// </summary>
     /// <param name="hidden">Tabs off the edge right now.</param>
-    public static (string Label, string Tip) Chevron(int hidden)
-        => (hidden > 0 ? $"▾ {hidden}" : "▾",
+    /// <returns>The count shown beside the caret — null when nothing is hidden, never "0" — and the tooltip.
+    /// The caret itself is drawn, not part of the text: "▾" came from a fallback font and rendered clipped.</returns>
+    public static (string? Count, string Tip) Chevron(int hidden)
+        => (hidden > 0 ? hidden.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
             hidden > 0
                 ? $"All open tabs ({hidden} off the edge)"
                 : "All open tabs");

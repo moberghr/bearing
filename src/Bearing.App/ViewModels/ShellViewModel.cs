@@ -149,7 +149,9 @@ public sealed partial class ShellViewModel : ObservableObject
 
     [ObservableProperty] private string _statusText = "Not connected.";
 
-    [ObservableProperty] private string _title = "Bearing";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CurrentProjectName))]   // the sidebar's project picker shows it
+    private string _title = "Bearing";
 
     [ObservableProperty] private bool _sidePaneOpen = true;
     [ObservableProperty] private double _sidePaneWidth = 262;

@@ -189,7 +189,7 @@ public sealed class CredentialResolver
                         throw new ConnectionFailedException($"No password prompt is available for '{info.Name}'.");
                     var pw = await _prompt.RequestPasswordAsync(info, null, ct);
                     if (pw is null)
-                        throw new ConnectionFailedException($"Password entry cancelled for '{info.Name}'.");
+                        throw new ConnectionFailedException($"Password entry cancelled for '{info.Name}'.") { Declined = true };
                     var cred = new Credential(pw, null);
                     _cache[info.Id] = cred;
                     return cred;
@@ -259,7 +259,7 @@ public sealed class CredentialResolver
         try
         {
             var typed = await _prompt!.RequestPasswordAsync(info, null, ct)
-                        ?? throw new ConnectionFailedException($"Password entry cancelled for '{info.Name}'.");
+                        ?? throw new ConnectionFailedException($"Password entry cancelled for '{info.Name}'.") { Declined = true };
             var prompted = new Credential(typed, null);
             _cache[info.Id] = prompted;
             // Saved once a connect with it succeeds — never now. A store that can't keep a secret (no keyring,

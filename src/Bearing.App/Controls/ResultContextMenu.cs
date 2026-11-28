@@ -106,7 +106,7 @@ internal static class ResultContextMenu
         MenuItem? deleteItem = null;
         if (deleteRows is not null)
         {
-            deleteItem = new MenuItem { Header = "Delete rows" };
+            deleteItem = new MenuItem { Header = "Delete rows", Classes = { "danger" } };
             deleteItem.Click += (_, _) => deleteRows();
             menu.Items.Add(deleteItem);
         }

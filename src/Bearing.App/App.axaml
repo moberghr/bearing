@@ -16,6 +16,14 @@
         <ResourceInclude Source="avares://Bearing.App/Themes/Brand.axaml"/>
       </ResourceDictionary.MergedDictionaries>
 
+      <!-- Fluent's menu surface keys, pointed at the token brushes (Themes/Menus.axaml styles the rest).
+           Needed as resources, not only style setters, because a submenu's popup reads them directly. The
+           aliased brushes are the token instances, so the light scheme still follows. -->
+      <StaticResource x:Key="MenuFlyoutPresenterBackground" ResourceKey="Bg.Chrome"/>
+      <StaticResource x:Key="MenuFlyoutPresenterBorderBrush" ResourceKey="Border.Control"/>
+      <Thickness x:Key="MenuFlyoutPresenterBorderThemeThickness">1</Thickness>
+      <Thickness x:Key="MenuFlyoutPresenterThemePadding">4</Thickness>
+
       <conv:HexBrushConverter x:Key="HexBrush"/>
       <conv:TokenBrushConverter x:Key="TokenBrush"/>
       <conv:EnumToBoolConverter x:Key="EnumToBool"/>
@@ -29,8 +37,8 @@
       <FontFamily x:Key="MonoFontFamily">Iosevka Nerd Font Mono,Iosevka,Cascadia Code,JetBrains Mono,Consolas,Menlo,monospace</FontFamily>
 
       <!-- The linchpin accent: mutated in place (App.SetConnectionAccent) when the selected tab's
-           connection changes, so the tab accent, dots, results accent and status-bar line recolor
-           together. Bind via {DynamicResource ConnectionBrush}. Default = neutral slate. -->
+           connection changes. Since the redesign only the result-set tabs' underline reads it; tabs, the
+           connection bar and the status bar take derived colours from EnvironmentPalette instead. Bind via {DynamicResource ConnectionBrush}. Default = neutral slate. -->
       <SolidColorBrush x:Key="ConnectionBrush" Color="#4E5865"/>
 
       <!-- Left-rail tile: a 36×36 rounded button with just an icon. Idle = dim glyph on transparent;
@@ -197,6 +205,8 @@
     <StyleInclude Source="avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml" />
     <!-- Completion popup in Bearing's palette — must follow the AvaloniaEdit theme to win. -->
     <StyleInclude Source="avares://Bearing.App/Themes/Completion.axaml" />
+    <!-- Context menus and flyout menus in Bearing's palette — must follow FluentTheme to win. -->
+    <StyleInclude Source="avares://Bearing.App/Themes/Menus.axaml" />
 
     <!-- Inline rename boxes (tab headers, script rows). A stock TextBox stands in for a one-line label and
          towers over it: Fluent gives it a 32px min height, generous padding and a 2px focus border, all of

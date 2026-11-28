@@ -50,6 +50,15 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
     }
 
     private readonly object _gate = new();
+    // Connections whose latest attempt failed (LastConnectFailed). Cleared by a success, a deliberate
+    // disconnect or edit (EvictConnectionAsync), never by time.
+    private readonly HashSet<Guid> _failed = new();
+
+    /// <inheritdoc />
+    public bool LastConnectFailed(Guid connectionId)
+    {
+        lock (_gate) return _failed.Contains(connectionId);
+    }
     // Every map here is keyed by (connection, database) — see SessionKey. A pool belongs to one database, so
     // an id-only key made switching database on a tab count as "settings changed" and tore the pool down (#54).
     private readonly Dictionary<SessionKey, ConnectionSession> _live = new();
@@ -285,6 +294,10 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             // is any transaction opened on it (TunnelLost rolls back every transaction under the key).
             if (await EvictAsync(key, only: session))
             {
+                // A dropped tunnel is a failure the user did not ask for: mark it, so the tab says so.
+                bool marked;
+                lock (_gate) marked = !_links.Contains(key.ConnectionId) && _failed.Add(key.ConnectionId);
+                if (marked) RaiseLinkChanged(key.ConnectionId);
                 TunnelLost?.Invoke(key);
             }
         }
@@ -338,6 +351,8 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             // sweep there can be a link with no pools left to evict — dropping it only as a side effect of
             // removing the last session would leave Disconnect doing nothing at all in that state.
             wasLinked = _links.Remove(connectionId);
+            // A deliberate disconnect (or an edit, which goes through here) acknowledges a failure too.
+            if (_failed.Remove(connectionId)) wasLinked = true;
         }
         foreach (var key in keys) await EvictAsync(key);
         if (wasLinked) RaiseLinkChanged(connectionId);
@@ -524,6 +539,8 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
                 // databases establishes it: authenticating against `app` proves we can reach the server just
                 // as well as authenticating against `reporting` would.
                 newLink = !disposedDuringConnect && _links.Add(info.Id);
+                // A success clears a recorded failure; say so even when the link itself was already up.
+                if (!disposedDuringConnect && _failed.Remove(info.Id)) newLink = true;
             }
             if (disposedDuringConnect)
             {
@@ -537,12 +554,19 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             tunnel?.WhenLost(() => _ = EvictLostTunnelAsync(key, session));
             return session;
         }
-        catch
+        catch (Exception ex)
         {
             // The handshake failed. Only unlink if no other database on this connection is still pooled:
             // a bad database name (dropped, or no CONNECT grant) must not report the *server* as down when
             // we are demonstrably still talking to it on another one.
-            if (UnlinkIfNothingLive(info.Id)) RaiseLinkChanged(info.Id);
+            var unlinked = UnlinkIfNothingLive(info.Id);
+            // Recorded as a failure only when it is one: not a cancel, not a dismissed prompt, and not while
+            // another database on this server is still talking to us.
+            var failed = false;
+            if (ex is not OperationCanceledException && !ct.IsCancellationRequested
+                && ex is not ConnectionFailedException { Declined: true })
+                lock (_gate) failed = !_links.Contains(info.Id) && _failed.Add(info.Id);
+            if (unlinked || failed) RaiseLinkChanged(info.Id);
             throw;
         }
         finally

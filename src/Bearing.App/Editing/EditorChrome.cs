@@ -22,7 +22,7 @@ namespace Bearing.App.Editing;
 /// </summary>
 public static class EditorChrome
 {
-    /// <summary>Translucent selection (steel-blue ~40%), so syntax-highlighted glyphs stay readable through
+    /// <summary>Translucent selection (steel-blue ~60%), so syntax-highlighted glyphs stay readable through
     /// it — the opaque default paints solid over the coloured text. Shared with the read-only viewers: a
     /// selection in the history preview is how a past query gets to the clipboard, so it has to be visible
     /// there for the same reason. The <c>Select.Text</c> token, so it follows a light/dark switch.</summary>

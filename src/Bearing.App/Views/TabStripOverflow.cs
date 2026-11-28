@@ -27,14 +27,6 @@ namespace Bearing.App.Views;
 /// </summary>
 internal sealed class TabStripOverflow
 {
-    /// <summary>
-    /// The button's own width, reserved from the strips whether it is showing or not. Otherwise showing it
-    /// narrows the very viewport its count was read from, the count changes <i>because</i> the button
-    /// appeared, and the answer oscillates — which threw <c>Infinite layout loop detected</c> out of the
-    /// render pass and never drew (pinned by <c>WiringTests.An_overflowing_strip_renders_instead_of_looping</c>).
-    /// The XAML fixes the button at the same width; the two numbers have to agree.
-    /// </summary>
-    private const double ChevronWidth = 40;
 
     /// <summary>
     /// How tall each row may grow while expanded before it scrolls vertically instead. A strip with fifty
@@ -56,8 +48,16 @@ internal sealed class TabStripOverflow
     private readonly MenuFlyout _menu = new() { Placement = PlacementMode.Bottom };
     private readonly IReadOnlyList<(ScrollViewer Scroller, TabStripScroller Scrolling, double MaxHeight)> _rows;
 
-    private string _label = "";
+    private string? _count;
     private string _tip = "";
+
+    // The caret is drawn (a symbol glyph rendered clipped, as ⤓ ⌕ ✕ did, #106); only the count is text.
+    private readonly TextBlock _countText = new()
+    {
+        FontSize = 12,
+        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        IsVisible = false,
+    };
 
     /// <param name="workspace">Read at open time, not captured: the tab list this lists is the live one.</param>
     /// <param name="toggleExpand">The window's toggle, which also scrolls the selection back into view on
@@ -76,6 +76,26 @@ internal sealed class TabStripOverflow
     {
         _chevron = chevron;
         _rows = rows;
+        _chevron.Content = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 5,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            Children =
+            {
+                new Avalonia.Controls.Shapes.Path
+                {
+                    Data = Avalonia.Media.Geometry.Parse("M1,1 L5,5 L9,1"),
+                    Stroke = Tokens.Res("Text.Primary"),
+                    StrokeThickness = 1.5,
+                    StrokeLineCap = Avalonia.Media.PenLineCap.Round,
+                    StrokeJoin = Avalonia.Media.PenLineJoin.Round,
+                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                },
+                _countText,
+            },
+        };
 
         // Attached as the button's own Flyout, the shape ResultExportButton already uses here, so Avalonia
         // owns the open/close and the second press that dismisses it.
@@ -178,16 +198,20 @@ internal sealed class TabStripOverflow
     /// </summary>
     public void Sync()
     {
+        // No width reserved for the button: it is docked beside the strip and always visible at a fixed 40px, so
+        // the viewport already excludes it and a changing count cannot re-flow the strip. Reserving it again
+        // counted any tab ending in the last 40px as hidden.
         // Summed across the rows rather than shown per row: one button answering "where is my tab" matches
         // the question, and two counts would make the user do the addition.
         var hidden = 0;
-        foreach (var row in _rows) hidden += row.Scrolling.HiddenCount(ChevronWidth);
+        foreach (var row in _rows) hidden += row.Scrolling.HiddenCount();
 
-        var (label, tip) = TabOverflow.Chevron(hidden);
-        if (label == _label && tip == _tip) return;
-        (_label, _tip) = (label, tip);
+        var (count, tip) = TabOverflow.Chevron(hidden);
+        if (count == _count && tip == _tip) return;
+        (_count, _tip) = (count, tip);
 
-        _chevron.Content = label;
+        _countText.Text = count;
+        _countText.IsVisible = count is not null;
         ToolTip.SetTip(_chevron, tip);
     }
 }

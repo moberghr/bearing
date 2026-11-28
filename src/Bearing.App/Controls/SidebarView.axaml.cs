@@ -99,6 +99,24 @@ public partial class SidebarView : UserControl
 
     private void OnAddConnectionClick(object? sender, RoutedEventArgs e) => AddConnectionRequested?.Invoke(null);
 
+    /// <summary>🔍: open the filter box and put the caret in it, or close it (which clears it).</summary>
+    private void OnConnectionFilterButtonClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ShellViewModel vm) return;
+        vm.Connections.IsConnectionFilterOpen = !vm.Connections.IsConnectionFilterOpen;
+        if (vm.Connections.IsConnectionFilterOpen)
+            Dispatcher.UIThread.Post(() => ConnectionFilterBox.Focus(), DispatcherPriority.Input);
+    }
+
+    /// <summary>Esc in the filter box closes it, clears it, and hands focus back to the tree.</summary>
+    private void OnConnectionFilterKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || DataContext is not ShellViewModel vm) return;
+        vm.Connections.IsConnectionFilterOpen = false;
+        SchemaTree.Focus();
+        e.Handled = true;
+    }
+
     /// <summary>Start a demo session (#64). Reported through the callback so the status bar carries the
     /// outcome — a view does not own messages.</summary>
     private void OnExploreDemoClick(object? sender, RoutedEventArgs e) => ExploreDemoRequested?.Invoke();

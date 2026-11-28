@@ -126,7 +126,7 @@ public class ConnectionStatusTests : IDisposable
     }
 
     [Fact]
-    public async Task Connect_failure_leaves_disconnected()
+    public async Task Connect_failure_leaves_failed_not_merely_disconnected()
     {
         var (ctx, provider, conn) = NewContext();
         provider.TestResult = false; // the connection test fails
@@ -134,7 +134,9 @@ public class ConnectionStatusTests : IDisposable
 
         await vm.ToggleConnectionCommand.ExecuteAsync(null);
 
-        Assert.Equal(ConnectionState.Disconnected, vm.State);
+        // Failed, not Disconnected: "it went wrong" and "not opened yet" are different answers (§9.3a, §9.4).
+        Assert.Equal(ConnectionState.Failed, vm.State);
+        Assert.Equal("Reconnect", vm.ToggleTip);
         Assert.Null(ctx.Sessions.TryGet(SessionKey.For(conn)));
     }
 

@@ -87,6 +87,15 @@ public interface IConnectionSessionManager : IAsyncDisposable
     /// It can be true with no pool open — the next query rebuilds one from the cached credential.</summary>
     bool IsLinked(Guid connectionId);
 
+    /// <summary>
+    /// True when the latest connect attempt on this connection failed — the server refused, could not be
+    /// reached, or an SSH tunnel to it dropped — and nothing has succeeded since. False for a connection that
+    /// was never tried, one that was cancelled or whose password prompt was dismissed, and one disconnected on
+    /// purpose. Separates "something is wrong" from "not opened yet", which <see cref="IsLinked"/> alone
+    /// cannot. Changes raise <see cref="LinkChanged"/>.
+    /// </summary>
+    bool LastConnectFailed(Guid connectionId);
+
     /// <summary>Load the schema snapshot for a session if not already loaded (idempotent, single-flight).</summary>
     Task<ISchemaSnapshot?> EnsureSchemaAsync(ConnectionSession session, CancellationToken ct);
 

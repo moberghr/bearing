@@ -763,14 +763,16 @@ public partial class ConnectionDialog : Window
         // aspirational — someone who needs to write to production unticks it deliberately. Deliberately not
         // unset when moving back to a lesser preset: dropping a safety setting is the user's call, not a
         // side effect of a click.
-        // Manual commit is deliberately NOT part of this preset. The other three narrow what a connection
-        // will do; this one changes what every write *is* — two clicks instead of one, for the rest of the
-        // connection's life — and a preset button is not where someone opts into that. It is one tick away
-        // in the same group, which is the right distance for a decision this size (#131).
+        // Manual commit joined the preset with the redesign (docs/redesign/DECISIONS.md #3): the per-tab
+        // connection bar shows the commit mode beside Run, so "two clicks per write" is no longer a hidden
+        // consequence of a preset button — it is in view on every prod tab. It reversed #131's call, which kept
+        // it out because nothing on screen said it was on. Only the dialog's preset changes: connections saved
+        // before keep whatever they had.
         if (label == "production")
         {
             ConfirmWritesBox.IsChecked = true;
             ReadOnlyBox.IsChecked = true;
+            ManualCommitBox.IsChecked = true;
             if (TypedTimeoutSeconds() == SessionPolicy.NoTimeout)
                 StatementTimeoutBox.Text = SessionPolicy.PresetTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
             UpdateSafetyNote();

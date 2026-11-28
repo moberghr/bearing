@@ -179,6 +179,7 @@ public abstract partial class SchemaNodeViewModel : ObservableObject
     {
         Bearing.App.Connections.ConnectionState.Connected => "Connected",
         Bearing.App.Connections.ConnectionState.Connecting => "Connecting…",
+        Bearing.App.Connections.ConnectionState.Failed => "Connection failed",
         _ => "Not connected",
     };
 

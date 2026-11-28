@@ -410,6 +410,44 @@ public class LookProbe
         });
     }
 
+    /// <summary>Tagged and untagged tabs side by side, the active one untagged: their spacing has to match.</summary>
+    [SkippableFact]
+    public Task MixedTabs()
+    {
+        var dir = CaptureDir();
+        return _ui.Run(async () =>
+        {
+            using var shell = await ShellHarness.ShowAsync(nameof(MixedTabs));
+            var workspace = shell.Vm.Workspace;
+            workspace.Tabs.Clear();
+            async Task<Guid> Conn(string name, string hex)
+            {
+                var conn = new ConnectionInfo
+                {
+                    Id = Guid.NewGuid(), Name = name, ProviderId = "postgres", Database = "pagila",
+                    Environment = name, EnvironmentColor = hex,
+                };
+                await shell.Vm.Connections.AddOrUpdateConnectionAsync(conn, password: null);
+                return conn.Id;
+            }
+            var green = await Conn("dev", "#46A758");
+            var amber = await Conn("staging", "#E3B457");
+            var red = await Conn("prod", "#E5484D");
+            Guid?[] tags = [green, amber, amber, null, null, null, red];
+            EditorTabViewModel? active = null;
+            for (var i = 0; i < tags.Length; i++)
+            {
+                var tab = workspace.NewTab("-- x");
+                tab.DisplayName = $"scratch-{i + 1}";
+                shell.Vm.Connections.SetTabConnection(tab, tags[i]);
+                if (i == 4) active = tab;
+            }
+            shell.Vm.Context.SelectedTab = active;
+            shell.Pump();
+            Write(shell.Window, dir, "mixed-tabs.png");
+        });
+    }
+
     /// <summary>The schema tree, expanded onto a table's folders and its sizes (#46, #76, #71).</summary>
     [SkippableFact]
     public Task SchemaTree()
@@ -904,6 +942,70 @@ public class LookProbe
             if (recent.Items.OfType<MenuItem>().FirstOrDefault() is { } first)
                 WritePopup(first, dir, "script-uses-recent-menu.png");
             menu.Close();
+        });
+    }
+
+    /// <summary>
+    /// The right-click menus: the results grid's real <c>MenuFlyout</c> with its "Copy as" submenu open, and a
+    /// XAML-style <c>ContextMenu</c> (the sidebar's kind) holding every row shape — gesture, tick icon, disabled,
+    /// separator, danger — since the two use different presenters.
+    /// </summary>
+    [SkippableFact]
+    public Task ContextMenus()
+    {
+        var dir = CaptureDir();
+        return _ui.Run(() =>
+        {
+            var result = ResultsHarness.ForeignKeyResult([[1, 7, "one"], [2, 8, "two"]], editable: true);
+            var (window, view) = ResultsHarness.Show(result);
+            var grid = ResultsHarness.Grid(view);
+            var flyout = Assert.IsType<MenuFlyout>(grid.ContextFlyout);
+            flyout.ShowAt(grid);
+            Pump(window);
+            var items = flyout.Items.OfType<MenuItem>().ToList();
+            if (items.FirstOrDefault() is { } first) WritePopup(first, dir, "menu-results.png");
+            if (items.FirstOrDefault(i => (i.Header as string) == "Copy as") is { } copyAs)
+            {
+                copyAs.Open();
+                Pump(window);
+                if (copyAs.Items.OfType<MenuItem>().FirstOrDefault() is { } sub)
+                    WritePopup(sub, dir, "menu-results-submenu.png");
+            }
+            flyout.Hide();
+
+            var tick = new TextBlock { Text = "✓" };
+            var danger = new MenuItem { Header = "Delete connection…" };
+            danger.Classes.Add("danger");
+            var menu = new ContextMenu
+            {
+                Items =
+                {
+                    new MenuItem { Header = "Connect" },
+                    new MenuItem { Header = "New query tab", InputGesture = Avalonia.Input.KeyGesture.Parse("Ctrl+T") },
+                    new MenuItem { Header = "Copy connection", InputGesture = Avalonia.Input.KeyGesture.Parse("Ctrl+Shift+C") },
+                    new MenuItem { Header = "Paste connection", IsEnabled = false },
+                    new Separator(),
+                    new MenuItem { Header = "Simple layout", Icon = tick },
+                    new MenuItem { Header = "Full layout" },
+                    new MenuItem { Header = "Recent scripts", Items = { new MenuItem { Header = "daily_totals.sql" } } },
+                    new Separator(),
+                    danger,
+                },
+            };
+            menu.Open(grid);
+            Pump(window);
+            if (menu.Items.OfType<MenuItem>().FirstOrDefault() is { } top) WritePopup(top, dir, "menu-context.png");
+            // The hover row and the danger row's hover, under a real pointer.
+            foreach (var (row, name) in new[] { (menu.Items[1], "menu-context-hover.png"), (danger, "menu-context-danger.png") })
+            {
+                if (row is not MenuItem item || item.TranslatePoint(new Point(40, item.Bounds.Height / 2), window) is not { } at)
+                    continue;
+                window.MouseMove(at, Avalonia.Input.RawInputModifiers.None);
+                Pump(window);
+                WritePopup(item, dir, name);
+            }
+            menu.Close();
+            window.Close();
         });
     }
 

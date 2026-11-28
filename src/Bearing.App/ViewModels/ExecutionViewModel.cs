@@ -235,7 +235,30 @@ public sealed partial class ExecutionViewModel : ObservableObject
         OnPropertyChanged(nameof(TransactionText));
         OnPropertyChanged(nameof(TransactionIsStale));
         OnPropertyChanged(nameof(TransactionTip));
+        OnPropertyChanged(nameof(TransactionBadge));
+        OnPropertyChanged(nameof(RollbackAccessibleName));
+        OnPropertyChanged(nameof(CommitAccessibleName));
     }
+
+    /// <summary>Screen-reader names for the connection bar's two buttons (docs/redesign SPEC §3.5 mockup):
+    /// "Roll back transaction, 3 pending statements". An aborted transaction says so instead of counting work
+    /// that can no longer be committed (see <see cref="TransactionText"/>).</summary>
+    public string RollbackAccessibleName => $"Roll back transaction{PendingSuffix}";
+
+    /// <inheritdoc cref="RollbackAccessibleName"/>
+    public string CommitAccessibleName => Transaction is { State: TransactionState.Aborted }
+        ? "Commit transaction, unavailable: a statement in it failed"
+        : $"Commit transaction{PendingSuffix}";
+
+    private string PendingSuffix => Transaction is { } t && t.State != TransactionState.Aborted
+        ? $", {t.StatementCount} pending statement{(t.StatementCount == 1 ? "" : "s")}"
+        : "";
+
+    /// <summary>The connection bar's count on the Commit button: statements waiting, or <c>!</c> for an aborted
+    /// transaction, which has nothing left to commit (see <see cref="TransactionText"/>).</summary>
+    public string TransactionBadge => Transaction is { } t
+        ? t.State == TransactionState.Aborted ? "!" : t.StatementCount.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        : "";
 
     // ---- the mode itself, flippable without opening the dialog (#131) -------------------------
 
@@ -275,7 +298,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
                 ? $"\nThis session only; {disk.Name} is saved as "
                   + (disk.ManualCommit ? "manual commit." : "auto-commit.")
                 : "";
-            return mode + overridden + "\nClick to switch.";
+            return mode + overridden;
         }
     }
 
@@ -312,6 +335,15 @@ public sealed partial class ExecutionViewModel : ObservableObject
         _ctx.SetStatus(manual
             ? $"{info.Name}: auto-commit — statements commit themselves."
             : $"{info.Name}: manual commit — a write now waits for Commit or Rollback.");
+    }
+
+    /// <summary>The connection bar's dropdown: put the selected tab's connection in <paramref name="manual"/>
+    /// mode. Choosing the mode already in force is a no-op; otherwise it is <see cref="ToggleCommitMode"/>, refusal
+    /// included.</summary>
+    public void SetCommitMode(bool manual)
+    {
+        if (SelectedConnection is { } info && CommitPolicy.IsManualCommit(info) == manual) return;
+        ToggleCommitMode();
     }
 
     /// <summary>Re-raise the pill's bindings. Called on a toggle, a selection change, and whenever the
@@ -422,6 +454,9 @@ public sealed partial class ExecutionViewModel : ObservableObject
     /// <summary>The Run button doubles as Cancel while the selected tab's query is in flight.</summary>
     public string RunButtonText => IsBusy ? "Cancel (Esc)" : "Run (Ctrl+Enter)";
 
+    /// <summary>The connection bar's Run label: the verb the click performs right now.</summary>
+    public string RunButtonLabel => IsBusy ? "Stop" : "Run";
+
     // Re-raise the façade properties when the selection changes, and re-subscribe to the newly selected
     // tab so its IsRunning transitions (start/finish/cancel) update the toolbar button live.
     private void OnSelectedTabChanged()
@@ -431,6 +466,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
         if (_watchedTab is not null) _watchedTab.PropertyChanged += OnWatchedTabChanged;
         OnPropertyChanged(nameof(IsBusy));
         OnPropertyChanged(nameof(RunButtonText));
+        OnPropertyChanged(nameof(RunButtonLabel));
         RefreshTransaction();
         RefreshCommitMode();   // a different tab can be on a different connection, and so a different mode
         SyncElapsedTimer();
@@ -445,6 +481,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
         {
             OnPropertyChanged(nameof(IsBusy));
             OnPropertyChanged(nameof(RunButtonText));
+            OnPropertyChanged(nameof(RunButtonLabel));
             // Both verbs are unavailable mid-statement (see CanCommit), so they move with the run.
             RefreshTransaction();
             SyncElapsedTimer();
@@ -834,6 +871,12 @@ public sealed partial class ExecutionViewModel : ObservableObject
             var stopped = batch && results.Any(r => r.Truncated)
                 ? $" · stopped at {cap:N0} rows in a result (the Fetch all limit — raise it in Settings ▸ Results)"
                 : "";
+            if (results.All(r => r.Success) && !ct.IsCancellationRequested)
+            {
+                // The run's total on the results' own toolbar row (SPEC §3.7), not only in the status message.
+                var done = $"Done · {ResultSetBuilder.FormatElapsed(wall.Elapsed.TotalMilliseconds)}";
+                foreach (var set in tab.Results) set.RunSummary = done;
+            }
             RunFinished(tab, results.Any(r => !r.Success) ? summary : $"{info.Name} · {summary}{stopped}");
             return results.Any(r => !r.Success) ? RunOutcome.Failed : RunOutcome.Success;
         }

@@ -101,6 +101,11 @@ public sealed partial class ResultSetViewModel : ObservableObject
     /// <summary>A row-returning success renders a grid; everything else renders as text.</summary>
     public bool HasGrid => Success && Columns.Count > 0;
 
+    /// <summary>The run's wall-clock total, "Done · 157 ms", stamped on every set of a run once it finishes
+    /// successfully (docs/redesign SPEC §3.7 shows it at the end of the meta row). Null while the run is still
+    /// going, after a failure, and for results that came from elsewhere (an FK lookup).</summary>
+    [ObservableProperty] private string? _runSummary;
+
     /// <summary>True when this is a single SELECT that can be paged/counted. Settable because the answer
     /// can turn out to be no <em>after</em> the first page: an engine may refuse to wrap a shape it cannot
     /// put in a derived table (a CTE on SQL Server), and <see cref="RetirePaging"/> is how that is admitted

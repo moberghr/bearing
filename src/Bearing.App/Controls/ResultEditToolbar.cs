@@ -34,13 +34,18 @@ public static class ResultEditToolbar
     /// owning a selected cell, which only the host's selection controller knows. This button used to read
     /// <c>grid.SelectedItem</c> itself — a property cell selection deliberately never sets (#32), so it did
     /// nothing until an edit had happened to set it as a side effect.</param>
+    /// <param name="rowActionsVisible">Whether ＋ Add / Delete rows show right now (docs/redesign SPEC §3.7:
+    /// only with a selection). Read again whenever the host calls the returned <paramref name="sync"/>.</param>
+    /// <param name="sync">Re-reads <paramref name="rowActionsVisible"/>; the host calls it on selection change.</param>
     public static Control Build(
         ResultSetViewModel result,
         Action onAddRow,
         Action onDelete,
         Func<Task> onSave,
         Func<Task> onDiscard,
-        Func<Task> onShowSql)
+        Func<Task> onShowSql,
+        Func<bool> rowActionsVisible,
+        out Action sync)
     {
         var add = ResultChrome.SubtleButton("＋ Add", "Add row (Alt+Insert)");
         add.Click += (_, _) => onAddRow();
@@ -49,9 +54,16 @@ public static class ResultEditToolbar
         var delete = ResultChrome.SubtleButton("Delete rows", "Mark the selected rows for deletion (Delete)");
         delete.Click += (_, _) => onDelete();
 
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
         bar.Children.Add(add);
         bar.Children.Add(delete);
+        sync = () =>
+        {
+            var visible = rowActionsVisible();
+            add.IsVisible = visible;
+            delete.IsVisible = visible;
+        };
+        sync();
         bar.Children.Add(PendingGroup(result, onSave, onDiscard, onShowSql));
         return bar;
     }

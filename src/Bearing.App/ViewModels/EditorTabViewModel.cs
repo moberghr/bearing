@@ -428,17 +428,57 @@ public sealed partial class EditorTabViewModel : ObservableObject, IResultFrames
     }
 
     /// <summary>The connection this tab executes against; null means "no connection chosen".</summary>
-    [ObservableProperty] private Guid? _connectionId;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConnectionProblem))]
+    private Guid? _connectionId;
 
     /// <summary>Active database on the connection's server (may differ from the connection's default DB —
     /// the toolbar Database pill switches it). Null falls back to the connection's default.</summary>
-    [ObservableProperty] private string? _databaseName;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConnectionDetail))]
+    private string? _databaseName;
 
     /// <summary>Denormalized connection name for tab-header display (set when the connection is assigned).</summary>
     [ObservableProperty] private string? _connectionDisplay;
 
     /// <summary>Denormalized environment badge color for the header; null = neutral.</summary>
     [ObservableProperty] private string? _connectionColor;
+
+    /// <summary>Denormalized connection name, without the read-only mark <see cref="ConnectionDisplay"/>
+    /// carries — the tab's tooltip card lays name and environment out itself (docs/redesign SPEC §3.4).</summary>
+    [ObservableProperty] private string? _connectionName;
+
+    /// <summary>Denormalized environment label ("production"); null = untagged.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EnvironmentLabel))]
+    private string? _connectionEnvironment;
+
+    /// <summary>Whether this tab's connection is in manual commit right now, session override included
+    /// (<c>CommitModes</c>). Per connection, not per tab (docs/redesign/DECISIONS.md #2): every tab on one
+    /// connection shows the same value. Kept in sync by <c>ConnectionsViewModel</c>.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConnectionDetail))]
+    private bool _isManualCommit;
+
+    /// <summary>Denormalized: the connection refuses writes (§1.9). The tooltip card says so.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConnectionDetail))]
+    private bool _isConnectionReadOnly;
+
+    /// <summary>The environment as the tooltip card shows it: "production" → "Production". Null when untagged.</summary>
+    public string? EnvironmentLabel => ConnectionEnvironment is { Length: > 0 } env
+        ? char.ToUpper(env[0], System.Globalization.CultureInfo.CurrentCulture) + env[1..]
+        : null;
+
+    /// <summary>The tooltip card's third line: database · commit mode (· read-only). Null with no connection.</summary>
+    public string? ConnectionDetail => ConnectionId is null
+        ? null
+        : string.Join(" · ", new[]
+          {
+              DatabaseName,
+              IsManualCommit ? "manual commit" : "auto-commit",
+              IsConnectionReadOnly ? "read-only" : null,
+          }.Where(p => !string.IsNullOrEmpty(p)));
 
     /// <summary>This tab's <i>server</i> state right now — drives the header's beacon. Denormalized like
     /// <see cref="ConnectionDisplay"/> because the tab strip shows every tab's own state, not only the
@@ -448,7 +488,18 @@ public sealed partial class EditorTabViewModel : ObservableObject, IResultFrames
     /// tri-state rather than a bool because the beacon draws three silhouettes, so the selected tab can show
     /// the connecting pulse instead of pretending to be connected. Kept in sync by
     /// <c>ConnectionsViewModel.RefreshTabConnectionState</c>.</summary>
-    [ObservableProperty] private Bearing.App.Connections.ConnectionState _connectionState;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConnectionProblem))]
+    private Bearing.App.Connections.ConnectionState _connectionState;
+
+    /// <summary>
+    /// Whether the tab shows its status icon (docs/redesign SPEC §3.4): only when something is wrong — the
+    /// latest connect to its server failed, or its tunnel dropped
+    /// (<see cref="Bearing.App.Connections.ConnectionState.Failed"/>). A connection nobody has opened yet is not
+    /// a problem and shows nothing.
+    /// </summary>
+    public bool HasConnectionProblem
+        => ConnectionId is not null && ConnectionState == Bearing.App.Connections.ConnectionState.Failed;
 
     /// <summary>
     /// True while this is a scratch buffer — an unnamed tab, whose file (once autosave creates one) lives

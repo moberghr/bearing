@@ -38,7 +38,11 @@ public sealed partial class ResultView
     private void SyncStatsBars()
     {
         foreach (var bar in _statsBars) bar.Sync();
+        foreach (var sync in _rowActionSyncs) sync();
     }
+
+    /// <summary>Each edit toolbar's "show ＋ Add / Delete rows?" re-read, run on every selection change.</summary>
+    private readonly List<Action> _rowActionSyncs = new();
 
     /// <summary>Re-render the whole dock: back bar, header, body, and the inspector pane beside them. Called
     /// on a new result assignment and on a view-mode flip — never merely to open/close the inspector or
@@ -55,6 +59,7 @@ public sealed partial class ResultView
         _gridsByResult.Clear();
         _inlineLayout.Clear(ViewMode);
         _statsBars.Clear();
+        _rowActionSyncs.Clear();
         _firstGrid = null;                    // re-captured as grids are built below (region-focus target)
         _selection.DropRestyleListeners();    // old cells are being discarded; they re-subscribe as they rebuild
 
@@ -75,19 +80,29 @@ public sealed partial class ResultView
             root.Children.Add(back);
         }
 
-        var header = ResultChrome.DockHeader(
+        // One toolbar row (docs/redesign SPEC §3.7): the pane's Layout dropdown and ✕ end the single result's
+        // own meta row. Several sets each have a meta row of their own, so they get one slim row above them.
+        var actions = ResultChrome.DockActions(
             ViewMode,
             mode =>
             {
-                ViewMode = mode;               // triggers Rebuild (re-renders the toggle's active state)
+                ViewMode = mode;               // triggers Rebuild (re-renders the dropdown's label)
                 ViewModeChanged?.Invoke(mode); // persist on the VM
             },
             CloseRequested is null ? null : () => CloseRequested?.Invoke(),
             CloseTip(),
             ShowInlineRequested is null ? null : () => ShowInlineRequested?.Invoke());
-        DockPanel.SetDock(header, Dock.Top);
-        root.Children.Add(header);
-        root.Children.Add(BuildBody(results));
+        if (results.Count == 1)
+        {
+            root.Children.Add(BuildSetContainer(results[0], "Result", collapsible: false, capHeight: false, trailing: actions));
+        }
+        else
+        {
+            var header = ResultChrome.DockHeaderRow($"{results.Count} results", actions);
+            DockPanel.SetDock(header, Dock.Top);
+            root.Children.Add(header);
+            root.Children.Add(BuildBody(results));
+        }
 
         Content = _inspector.Wrap(root);
     }
@@ -160,6 +175,27 @@ public sealed partial class ResultView
         return stack;
     }
 
+    /// <summary>"· Done · 157 ms" after the set's own meta — the run's total, bound because the meta row is built
+    /// when the first set arrives and the run finishes later.</summary>
+    private static void AddRunSummary(StackPanel left, ResultSetViewModel result)
+    {
+        var done = new TextBlock
+        {
+            Foreground = Res("Text.Dim"),
+            FontSize = Metric("Font.Body"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 0, 0),
+            DataContext = result,
+        };
+        done.Bind(TextBlock.TextProperty,
+            new Binding(nameof(ResultSetViewModel.RunSummary)) { StringFormat = "· {0}" });
+        done.Bind(Visual.IsVisibleProperty, new Binding(nameof(ResultSetViewModel.RunSummary))
+        {
+            Converter = Avalonia.Data.Converters.ObjectConverters.IsNotNull,
+        });
+        left.Children.Add(done);
+    }
+
     /// <summary>A result set = meta row (Result · N rows · ms, optional collapse chevron) + its body.</summary>
     /// <param name="onCollapsed">Told whenever the chevron flips, so the stacked layout can release the
     /// set's share of the pane (#81). Null where nothing needs to know — a single set or a tab.</param>
@@ -180,6 +216,7 @@ public sealed partial class ResultView
         if (result.HasGrid)
             AddLiveMeta(left, result, label);
         else
+        {
             left.Children.Add(new TextBlock
             {
                 Text = ResultMetaText.Meta(label, result),
@@ -187,6 +224,8 @@ public sealed partial class ResultView
                 FontSize = Metric("Font.Body"),
                 VerticalAlignment = VerticalAlignment.Center,
             });
+            AddRunSummary(left, result);
+        }
 
         // Right of the meta row: Export (any grid result), then subtle edit controls for an editable result or
         // a read-only lock chip + reason for a locked one (design RESULTS_GRID §8). A non-grid result
@@ -199,6 +238,9 @@ public sealed partial class ResultView
             MinHeight = ResultChrome.MetaRowContentHeight,
         };
         Grid.SetColumn(left, 0);
+        // The Auto column is measured first, so on a narrow pane the meta text is what gives way — clipped at
+        // its column instead of drawing on under Export / ＋ Add / Delete rows.
+        left.ClipToBounds = true;
         metaRow.Children.Add(left);
         var right = InlineResultLayout.WithTrailing(BuildMetaActions(result, grid), trailing);
         if (right is not null)
@@ -265,6 +307,7 @@ public sealed partial class ResultView
         };
         detail.Bind(TextBlock.TextProperty, new Binding(nameof(ResultSetViewModel.MetaDetail)));
         left.Children.Add(detail);
+        AddRunSummary(left, result);   // "· Done · 157 ms", right after the set's own count and time
 
         // "· 4 shown (filtered locally)" while a client-side filter is narrowing the rows (#106).
         var filtered = new TextBlock
@@ -307,10 +350,10 @@ public sealed partial class ResultView
         countBtn.Click += async (_, _) => { if (CountTotal is { } f) await f(result); };
         left.Children.Add(countBtn);
 
-        // ⤓ all pages the result to the end in one action instead of scrolling for it. Bound to CanFetchAll, so it
+        // ↓ all pages the result to the end in one action instead of scrolling for it. Bound to CanFetchAll, so it
         // retires by itself the moment the last page lands (whether it got there by scrolling or by this), and
         // never shows on a cut-short batch set, which has more rows but cannot page to them.
-        var fetchAllBtn = ResultChrome.SubtleIconButton("Icon.FetchAll", "all", "Fetch every remaining row (Esc to stop)");
+        var fetchAllBtn = ResultChrome.SubtleDownArrowButton("all", "Fetch every remaining row (Esc to stop)");
         fetchAllBtn.Margin = new Thickness(4, 0, 0, 0);
         fetchAllBtn.DataContext = result;
         fetchAllBtn.Bind(Visual.IsVisibleProperty, new Binding(nameof(ResultSetViewModel.CanFetchAll)));
@@ -386,7 +429,8 @@ public sealed partial class ResultView
     private Control? BuildMetaActions(ResultSetViewModel result, DataGrid? grid)
     {
         if (!result.HasGrid) return null;
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        // Spacing, not margins: Export / ＋ Add / Delete rows touched each other once labels widened.
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
         actions.Children.Add(ResultExportButton.Build(format => Export?.Invoke(result, format) ?? Task.CompletedTask));
         // Edit controls last, so the commit group (Discard · Save) stays the rightmost thing on the row.
         if (result.IsEditable && grid is not null) actions.Children.Add(BuildEditToolbar(result, grid));
@@ -395,7 +439,8 @@ public sealed partial class ResultView
     }
 
     private Control BuildEditToolbar(ResultSetViewModel result, DataGrid grid)
-        => ResultEditToolbar.Build(
+    {
+        var toolbar = ResultEditToolbar.Build(
             result,
             onAddRow: () => AddRowTo(grid, result),
             onDelete: () => _selection.DeleteSelectedRows(grid, result),
@@ -405,5 +450,12 @@ public sealed partial class ResultView
             // is the one outcome this path may not have.
             onSave: async () => { CommitOpenEdit(result); if (SaveChanges is { } f) await f(result); },
             onDiscard: async () => { CommitOpenEdit(result); if (DiscardChanges is { } f) await f(result); },
-            onShowSql: async () => { CommitOpenEdit(result); if (ShowPendingSql is { } f) await f(result); });
+            onShowSql: async () => { CommitOpenEdit(result); if (ShowPendingSql is { } f) await f(result); },
+            // With a selection only (SPEC §3.7) — except on a result with no rows, where nothing can be
+            // selected and ＋ Add would otherwise be keyboard-only. Alt+Insert / Delete work either way.
+            rowActionsVisible: () => _selection.HasSelection(result) || result.Rows.Count == 0,
+            out var sync);
+        _rowActionSyncs.Add(sync);
+        return toolbar;
+    }
 }

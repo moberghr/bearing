@@ -296,6 +296,7 @@ public partial class MainWindow
         {
             if (item.Tag is string id) item.InputGesture = MenuGesture(id);   // OnMenuCommandClick's items
         }
+        EditorRail.SyncGestures();      // and the editor rail's tooltips
     }
 
     private KeyGesture? MenuGesture(string commandId) => MenuGestures.For(_dispatcher.Keymap, commandId);
@@ -348,7 +349,7 @@ public partial class MainWindow
     {
         if (Vm is null) return;
         _palette.ShowQuickPick("Select project…", Vm.RecentProjects.Select(p =>
-            (p.Name, (Action)(() => ProjectCombo.SelectedItem = p))).ToList());
+            (p.Name, (Action)(() => SwitchProject(p)))).ToList());
     }
 
     /// <summary>tab.moveToProject: pick where the selected tab goes, from the recent projects but its own.</summary>
@@ -506,7 +507,7 @@ public partial class MainWindow
     {
         if (Vm is null) return;
         _palette.ShowQuickPick("Select database…", Vm.Connections.TabDatabases.Select(d =>
-            (d, (Action)(() => DatabasePicker.SelectedItem = d))).ToList());
+            (d, (Action)(() => Vm.Connections.SelectedTabDatabase = d))).ToList());
     }
 
     // ---- run / open / save / tabs ------------------------------------------------------------

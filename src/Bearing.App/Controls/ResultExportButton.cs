@@ -7,7 +7,7 @@ using Bearing.Results;
 namespace Bearing.App.Controls;
 
 /// <summary>
-/// The meta row's ⭳ Export control: a subtle button whose click opens a format menu (CSV / Excel).
+/// The meta row's ↓ Export control: a subtle button whose click opens a format menu (CSV / Excel).
 /// <para>
 /// It sits on <i>every</i> grid result, not only editable ones — exporting a join or a view is at least as
 /// common as exporting a single table, and the button used to live in <see cref="ResultEditToolbar"/>, which
@@ -27,7 +27,7 @@ internal static class ResultExportButton
             menu.Items.Add(item);
         }
 
-        var button = ResultChrome.SubtleButton("⭳ Export", "Export every row of this result to a file");
+        var button = ResultChrome.SubtleDownArrowButton("Export", "Export every row of this result to a file");
         button.Flyout = menu;
         return button;
     }

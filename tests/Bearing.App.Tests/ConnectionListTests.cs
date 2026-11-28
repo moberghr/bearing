@@ -115,7 +115,63 @@ public class ConnectionListTests : IDisposable
         Assert.Equal("b", vm.ServerNodes.Single().Title);
     }
 
+    // ---- status bar (docs/redesign SPEC §3.8) ---------------------------------------------------
+
+    private static EditorTabViewModel OnTab(WorkspaceContext ctx, ConnectionsViewModel vm, ConnectionInfo conn)
+    {
+        var tab = new EditorTabViewModel("q.sql");
+        ctx.Tabs.Add(tab);
+        ctx.SelectedTab = tab;
+        vm.SetTabConnection(tab, conn.Id);
+        return tab;
+    }
+
+    [Fact]
+    public void The_status_bar_names_the_tabs_environment()
+    {
+        var conn = Conn("prod", environment: "production");
+        var (ctx, vm) = NewVm(conn);
+        OnTab(ctx, vm, conn);
+        Assert.Equal("Production", vm.ActiveEnvironmentLabel);
+    }
+
+    /// <summary>The note comes from the connection's settings, never from its environment's name (§1.1): an
+    /// untagged connection that confirms writes says so, and "production" without either setting says nothing.</summary>
+    [Fact]
+    public void The_safety_note_follows_the_settings_not_the_environment_name()
+    {
+        var guarded = Conn("guarded") with { RequireWriteConfirmation = true };
+        var readOnly = Conn("ro") with { ReadOnly = true, RequireWriteConfirmation = true };
+        var bare = Conn("prod", environment: "production");
+        var (ctx, vm) = NewVm(guarded, readOnly, bare);
+
+        var tab = OnTab(ctx, vm, guarded);
+        Assert.Equal("Writes ask before running", vm.SafetyNote);
+
+        vm.SetTabConnection(tab, readOnly.Id);
+        Assert.Equal("Read-only · writes are refused", vm.SafetyNote);
+
+        vm.SetTabConnection(tab, bare.Id);
+        Assert.Null(vm.SafetyNote);
+    }
+
     // ---- filter --------------------------------------------------------------------------------
+
+    /// <summary>The filter box is shown on demand (docs/redesign SPEC §3.3). Closing it must not leave a filter
+    /// you can no longer see hiding connections.</summary>
+    [Fact]
+    public void Closing_the_filter_box_clears_the_filter()
+    {
+        var (_, vm) = NewVm(Conn("aur prod"), Conn("netgiro test"));
+        vm.IsConnectionFilterOpen = true;
+        vm.ConnectionFilter = "netgiro";
+        Assert.Single(vm.ServerNodes);
+
+        vm.IsConnectionFilterOpen = false;
+
+        Assert.Equal("", vm.ConnectionFilter);
+        Assert.Equal(2, vm.ServerNodes.Count);
+    }
 
     [Fact]
     public void Filter_narrows_the_tree_by_name()

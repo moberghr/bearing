@@ -104,7 +104,8 @@ holds before selecting `*` or an options bag.
 - Read-only connections **refuse** writes (`WriteRefusal`, before the guard prompt); the guard is not
   narrowed. Client refusal is the early half; the server is the enforcement.
 - Grid editing: `EditabilityResolver.ResolveWithReason` reports read-only first. Read-only never touches the
-  beacon (§9.3a) — show it in `StatusTip` / tab tooltip.
+  beacon (§9.3a) — show it in the connection picker's tooltip (`PickerTip`), the tab hover card
+  (`ConnectionDetail`) and the status bar's safety note (`SafetyNote`).
 - These settings define a pool: `SameConnection` and `SamePool` compare them. `SameNetwork` must NOT (it
   governs tree/snapshot/import identity).
 - Timeout clamped to `SessionPolicy.MaxTimeoutSeconds`.
@@ -219,12 +220,13 @@ not part of `SamePool`/`SameConnection`.
 
   Every route that removes a tab or disposes/retires/re-keys a session must decide what happens to an open
   transaction (`RollbackForTabsAsync`). A project *switch* parks tabs and is safe.
-- Mode pill / `transaction.toggleMode`: session-only override in `CommitModes`, never written to
-  `project.json`; applied only in `WorkspaceContext.EffectiveConnection`. `CommitModes` takes an id except
+- Commit-mode dropdown (connection bar, Manual / Auto) / `transaction.toggleMode`: session-only override in
+  `CommitModes`, never written to `project.json`; applied only in `WorkspaceContext.EffectiveConnection`. `CommitModes` takes an id except
   `IsManualCommit`. Saving the connection clears the override. Switching to auto refused while any tab on
   that connection holds a transaction. Override marked with a dot, not italics.
 - Clocks: `IdleTransactionWarnMinutes` (5, amber chip), `IdleTransactionRollbackMinutes` (15, toast); 0
-  disables. Chip sits beside the beacon, never on it. Commit/Rollback have no default binding.
+  disables. The chip sits in the connection bar beside Roll back / Commit, never on the beacon. Commit carries a
+  pending-count badge (`!` when aborted). Commit/Rollback have no default binding.
   `ConfirmDiscardTransactionDialog`'s "Keep it open" is both `IsCancel` and `IsDefault`.
 - Query log v3: `transaction_id` on each statement; commit/rollback logged as entries from `TabTransactions`
   (in `finally`, failures included).
