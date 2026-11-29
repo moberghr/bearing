@@ -330,12 +330,15 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             }
         }
         if (session is not null && disposeNow) await SafeDisposeAsync(session);
-        if (session is not null) RaiseLiveChanged(key); // left the live map
         // Both callers of this overload are abandoning an attempt — a cancelled connect, or the evict before
         // a credential retry — so once the last pool is gone there is nothing left standing behind the claim
         // that we are linked to the server. The idle sweep does NOT come through here, which is exactly what
         // lets a swept connection stay linked (see SweepIdleAsync).
-        if (UnlinkIfNothingLive(key.ConnectionId)) RaiseLinkChanged(key.ConnectionId);
+        // Unlinked before either event fires, so a LiveChanged handler reading IsLinked sees the state it
+        // announces, not the link it is about to lose (CI run 46253421245).
+        var unlinked = UnlinkIfNothingLive(key.ConnectionId);
+        if (session is not null) RaiseLiveChanged(key); // left the live map
+        if (unlinked) RaiseLinkChanged(key.ConnectionId);
         return session is not null;
     }
 

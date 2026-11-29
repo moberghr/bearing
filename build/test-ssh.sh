@@ -18,11 +18,20 @@ if ! docker inspect "$NAME" >/dev/null 2>&1; then
 fi
 docker network connect "$NET" "$NAME" 2>/dev/null || true
 for _ in $(seq 1 30); do docker exec "$NAME" test -f /config/sshd/sshd_config 2>/dev/null && break; sleep 1; done
+changed=
 # The image ships with forwarding off; a bastion that cannot forward is not one.
 if docker exec "$NAME" grep -q '^AllowTcpForwarding no' /config/sshd/sshd_config; then
   docker exec "$NAME" sed -i 's/^AllowTcpForwarding no/AllowTcpForwarding yes/' /config/sshd/sshd_config
-  docker restart "$NAME" >/dev/null
+  changed=1
 fi
+# OpenSSH 9.8+ penalises a source whose sessions crash or fail to authenticate ("Not allowed at this time"),
+# and the suite does both on purpose (it kills sshd-session, it refuses a password) — so later tests from the
+# same 127.0.0.1 were refused at the banner. First line, because sshd keeps the first value it reads.
+if ! docker exec "$NAME" grep -q '^PerSourcePenalties no' /config/sshd/sshd_config; then
+  docker exec "$NAME" sed -i '1i PerSourcePenalties no' /config/sshd/sshd_config
+  changed=1
+fi
+[ -z "$changed" ] || docker restart "$NAME" >/dev/null
 # Wait for sshd's banner, not just the port: docker's proxy accepts on 2223 before sshd listens, so a test
 # arriving early connects and is hung up on before any identification string (CI run 46156795165).
 ready=
