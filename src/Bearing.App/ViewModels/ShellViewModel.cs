@@ -87,10 +87,12 @@ public sealed partial class ShellViewModel : ObservableObject
         ICredentialPrompt? credentialPrompt = null,
         IEntraTokenProvider? entraTokens = null,
         Settings.SettingsService? settings = null,
-        IAzureCatalog? azureCatalog = null)
+        IAzureCatalog? azureCatalog = null,
+        IVerifiedLogins? verifiedLogins = null)
     {
         _ctx = new WorkspaceContext(providers, projectStore, sessionStore, queryLog, recentProjects, secretStore,
-            credentialPrompt: credentialPrompt, entraTokens: entraTokens, settings: settings);
+            credentialPrompt: credentialPrompt, entraTokens: entraTokens, settings: settings,
+            verifiedLogins: verifiedLogins);
         _dialogs = dialogs;
         AzureCatalog = azureCatalog;
         _ctx.Status = text => StatusText = text;

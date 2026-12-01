@@ -31,7 +31,8 @@ public sealed class WorkspaceContext
         ICredentialPrompt? credentialPrompt = null,
         IEntraTokenProvider? entraTokens = null,
         SettingsService? settings = null,
-        ISchemaBrowser? schema = null)
+        ISchemaBrowser? schema = null,
+        IVerifiedLogins? verifiedLogins = null)
     {
         SettingsService = settings ?? SettingsService.InMemory();
         Providers = providers;
@@ -47,9 +48,13 @@ public sealed class WorkspaceContext
         // AttachSecretStore still applies; prompted passwords / Entra tokens are cached in-memory here.
         // The registry says which engines take no password at all (DynamoDB), so a hand-edited password kind there
         // is never read from the store, prompted for or retried.
+        // The record of saved passwords that have logged in on this machine: a refusal of one of those shows the
+        // server's error instead of asking again (CredentialResolver.CanRefresh). Null where nothing supplies one
+        // (tests, headless construction) — the resolver then verifies nothing, the behaviour before it existed.
         Credentials = new CredentialResolver(
             () => Secrets, credentialPrompt, entraTokens ?? new EntraTokenProvider(),
-            takesPassword: info => ProviderFor(providers, info.ProviderId)?.SupportsPasswordCredentials ?? true);
+            takesPassword: info => ProviderFor(providers, info.ProviderId)?.SupportsPasswordCredentials ?? true,
+            verified: verifiedLogins);
         var sessions = new ConnectionSessionManager(providers, () => Credentials, IdleTimeout(Settings));
         Sessions = sessions;
         // Injectable like every other dependency here (§2.4), rather than reached for: the schema tree's
@@ -83,6 +88,7 @@ public sealed class WorkspaceContext
     /// <summary>Resolves the secret each connection authenticates with (stored / prompt / Entra token) and
     /// caches prompted/token credentials in memory. Also used by the execution path's refresh-and-retry.</summary>
     public CredentialResolver Credentials { get; }
+
     public IConnectionSessionManager Sessions { get; }
     public ISchemaBrowser Schema { get; }
 

@@ -24,4 +24,10 @@ public enum DbErrorKind
     /// where the caller tried to use it (wrapped in a count, run as a single statement). The caller
     /// degrades quietly: hide the total, skip the count, don't claim the connection is broken.</summary>
     SyntaxOrShape,
+
+    /// <summary>The server was reached and refused the login for a reason a different password cannot change:
+    /// no access to the requested database, a disabled, locked or expired account, a host rule (pg_hba) or a
+    /// role that may not log in. Never retried and never answered with a password prompt — asking would only
+    /// collect a correct password and be refused again. The caller shows the server's own sentence.</summary>
+    LoginBlocked,
 }
