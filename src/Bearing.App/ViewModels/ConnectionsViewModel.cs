@@ -690,7 +690,8 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         {
             Connections.Add(c);
             if (_nodes.TryGetValue(c.Id, out var node) && SameNetwork(node.Connection, c)) node.Adopt(c);
-            else _nodes[c.Id] = new ServerNodeViewModel(c, _ctx.Schema, () => SchemaTreeMode);
+            else _nodes[c.Id] = new ServerNodeViewModel(c, _ctx.Schema, () => SchemaTreeMode,
+                keepsSavedPassword: _ctx.Credentials.KeepsSavedPassword);
         }
 
         var root = ConnectionTree.Build(
@@ -937,8 +938,12 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         // taking this tab's statements, while the refusal that stops a typed COMMIT reaching it went away
         // with the setting. The transaction has to end with the mode (#131).
         var commitModeDropped = false;
+        // A different server, account or way of logging in: whatever password was verified (proven to log in on
+        // this machine) was proven against something else.
+        var loginChanged = false;
         if (idx >= 0)
         {
+            loginChanged = LoginChanged(list[idx], conn);
             conn = conn with { SshTunnel = SshTunnelForm.WithSavedPin(conn.SshTunnel, list[idx].SshTunnel, forgetHostKey) };
             networkChanged = !SameNetwork(list[idx], conn);
             poolChanged = !SamePool(list[idx], conn);
@@ -954,6 +959,12 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         // the toolbar pill did earlier in the session. Without this, unticking the box would appear to do
         // nothing (#131).
         _ctx.CommitModes.Clear(conn.Id);
+
+        // A password typed (or emptied) in the dialog has not logged in yet — it is stored without a test — so
+        // the connection is no longer "a saved password that worked": its next refusal asks again rather than
+        // showing the server's error with Re-enter password. Before the keychain write, so a write that fails
+        // still leaves the record honest.
+        if (password is not null || loginChanged) _ctx.Credentials.PasswordChanged(conn.Id);
 
         // Each secret on its own, and the project save after them whatever they did: a keychain that refuses or
         // fails the database password must not take the SSH secret typed beside it down too, nor the save.
@@ -987,6 +998,9 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         if (password is not null)
         {
             await PutAsync(conn.Id, password, "store the password");
+            // Again after the write: a connect that read the old password between the first call and the write
+            // could otherwise land, match it and record the new, untested one as verified.
+            _ctx.Credentials.PasswordChanged(conn.Id);
         }
         if (sshInMemoryOnly)
         {
@@ -1033,6 +1047,18 @@ public sealed partial class ConnectionsViewModel : ObservableObject
                 ? $"Saved connection '{conn.Name}' — password not saved (no keyring); you'll be asked when connecting."
                 : $"Saved connection '{conn.Name}'."));
     }
+
+    /// <summary>Whether an edit changes what a saved password would be proven against: the engine, the server
+    /// (host and port), the account, the credential kind — or anything else that decides which server is
+    /// reached (<see cref="SameNetwork"/>: the SSH route, TLS, the options bag, the database). A rename, a colour
+    /// or a timeout does not.</summary>
+    internal static bool LoginChanged(ConnectionInfo before, ConnectionInfo after)
+        => !SameNetwork(before, after)
+           || !string.Equals(before.ProviderId, after.ProviderId, StringComparison.OrdinalIgnoreCase)
+           || !string.Equals(before.Host, after.Host, StringComparison.OrdinalIgnoreCase)
+           || before.Port != after.Port
+           || !string.Equals(before.User, after.User, StringComparison.Ordinal)
+           || before.CredentialKind != after.CredentialKind;
 
     /// <summary>Store a dialog-typed secret under <paramref name="secretId"/>; empty deletes it.</summary>
     private Task PutSecretAsync(Guid secretId, string secret)
@@ -1169,6 +1195,9 @@ public sealed partial class ConnectionsViewModel : ObservableObject
             .Select(p => (p.c.SourceId, p.c.LocalId))
             .ToList();
 
+        // A copied password has not logged in here: an id updated in place may have been verified with the
+        // password it held before, so the record no longer describes what the keychain holds.
+        foreach (var (_, localId) in carried) _ctx.Credentials.PasswordChanged(localId);
         var carry = await InstalledProfileImport.CopyPasswordsAsync(carried, target, profile, ct: ct);
 
         // Each clause is a different fact and they can all be true at once: some copied, some wrote over a
@@ -1515,6 +1544,9 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         var removed = _ctx.Project.Manifest.Connections.FirstOrDefault(c => c.Id == id);
         _ctx.Project.Manifest.Connections.RemoveAll(c => c.Id == id);
 
+        // The record of a verified login goes with the connection (ids are never reused, but nothing should
+        // outlive what it describes).
+        _ctx.Credentials.PasswordChanged(id);
         try
         {
             if (_ctx.Secrets is not null) await _ctx.Secrets.DeleteAsync(id, CancellationToken.None);
@@ -1559,6 +1591,67 @@ public sealed partial class ConnectionsViewModel : ObservableObject
 
         if (Selected?.ConnectionId == connectionId) CrashReporter.Observe(ConnectAsync(Selected, isExplicit: false), "connections.warm");
         _ctx.SetStatus("Schema metadata refreshed.");
+    }
+
+    /// <summary>
+    /// Re-enter password… on a server row: the one way to replace a saved password that has logged in here
+    /// before, since a refusal of one no longer asks (<see cref="ConnectionFailedException.VerifiedRefusal"/>).
+    /// <para>
+    /// Every pool on the server goes first — a live session would be served without resolving anything, and the
+    /// question would then wait for whatever connects next, which may be background work that must never ask.
+    /// That takes an open transaction with it, so it is asked about first, as a metadata refresh does (#131).
+    /// Then the resolver starts the re-entry (<see cref="CredentialResolver.BeginReentry"/>: the record forgotten,
+    /// the next resolve asks with <see cref="PasswordReentryText.ReenterReason"/>) and a <b>user-initiated</b>
+    /// connect runs at once, which is what asks. <see cref="CredentialResolver.EndReentry"/> takes back a refresh
+    /// that connect never consumed. The answer is saved to the keychain only once it has logged in
+    /// (<see cref="CredentialResolver.SaveIfWorkedAsync"/>), which records it as verified again.
+    /// </para>
+    /// </summary>
+    public async Task ReenterPasswordAsync(Guid connectionId)
+    {
+        if (_ctx.FindConnection(connectionId) is not { } info || !_ctx.Credentials.KeepsSavedPassword(info)) return;
+
+        int? reentry = null;
+        var connected = false;
+        try
+        {
+            if (!await TransactionGuard.ConfirmForConnectionAsync(
+                    _ctx.Transactions, _dialogs, connectionId, "re-enter this connection's password"))
+                return;
+
+            await _ctx.Sessions.EvictConnectionAsync(connectionId);
+            reentry = _ctx.Credentials.BeginReentry(connectionId, PasswordReentryText.ReenterReason);
+            await _ctx.Sessions.ConnectForUserAsync(info, CancellationToken.None);
+            connected = true;
+            _ctx.SetStatus($"Connected to '{info.Name}'.");
+        }
+        catch (ConnectionFailedException ex) when (ex.Declined)
+        {
+            _ctx.SetStatus("Password not changed.");
+        }
+        catch (ConnectionFailedException ex)
+        {
+            _ctx.SetStatus(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            // Called from a menu click (async void): nothing here may escape to the dispatcher — the transaction
+            // guard's rollback and the evict included.
+            _ctx.SetStatus($"Could not re-enter the password for '{info.Name}': {SafeErrorText.Of(ex)}");
+        }
+        finally
+        {
+            if (reentry is { } generation) _ctx.Credentials.EndReentry(connectionId, generation);
+            RefreshIndicators(connectionId);
+        }
+
+        // The row may still hold the refusal it showed; a collapsed one just forgets its children. On its own:
+        // a tree that fails to re-read must not turn a password that was just saved into "could not re-enter".
+        if (connected && _nodes.TryGetValue(connectionId, out var node))
+        {
+            try { await node.RefreshAsync(); }
+            catch (Exception ex) { _ctx.SetStatus($"Connected to '{info.Name}', but its tree could not be re-read: {SafeErrorText.Of(ex)}"); }
+        }
     }
 
     /// <summary>
@@ -1721,19 +1814,43 @@ public sealed partial class ConnectionsViewModel : ObservableObject
                 : $"Connected to {info.Name} · {snapshot.Tables.Count} tables.");
         }
         catch (OperationCanceledException) { /* cancelled — the cancel path already set Disconnected */ }
-        catch (ConnectionFailedException)
+        catch (ConnectionFailedException failure)
         {
             // A cancelled attempt surfaces here too (the session manager wraps the cancellation), so bail
             // on cancellation to leave the deliberate Disconnected state and avoid a spurious failure status.
             if (cts.IsCancellationRequested || !IsCurrentAttempt(epoch, tab)) return;
             SyncStateFromLink(tab);   // Failed — or Disconnected when the prompt was dismissed
             RefreshTabConnectionState();
-            if (isExplicit) _ctx.SetStatus($"Could not connect to {info.Name}.");
+            // Two refused logins whose status must say more than "could not connect", because nothing asked for a
+            // password: a saved password that has worked here (the server's sentence and the way to replace it —
+            // read from the exception's type, never its words), and a refusal no password can fix (LoginBlocked:
+            // the server's sentence is the only thing that says what to do).
+            if (isExplicit)
+                _ctx.SetStatus(PasswordReentryText.IsVerifiedRefusal(failure)
+                    ? PasswordReentryText.Append(failure.Message, verifiedRefusal: true)
+                    : IsLoginBlocked(info, failure)
+                        ? failure.Message
+                        : $"Could not connect to {info.Name}.");
         }
         catch
         {
             // Unexpected preamble fault: fail closed to Disconnected, never disrupt the UI.
             if (!cts.IsCancellationRequested && IsCurrentAttempt(epoch, tab)) State = ConnectionState.Disconnected;
+        }
+    }
+
+    /// <summary>Whether the engine reads <paramref name="failure"/> as a refusal no password can fix. An engine
+    /// this build doesn't have, or a classifier that throws, is "no" — the plain status is shown.</summary>
+    private bool IsLoginBlocked(ConnectionInfo info, Exception failure)
+    {
+        try
+        {
+            return WorkspaceContext.ProviderFor(_ctx.Providers, info.ProviderId)?.ClassifyException(failure)
+                   == DbErrorKind.LoginBlocked;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 

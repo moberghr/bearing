@@ -270,6 +270,10 @@
                         <MenuItem Header="Move to project…" Click="OnMoveConnectionToProjectClick" IsVisible="{Binding IsServer}"/>
                         <MenuItem Header="Export…" Click="OnExportConnectionClick" IsVisible="{Binding IsServer}"/>
                         <MenuItem Header="Edit…" Click="OnEditServer" IsVisible="{Binding IsServer}"/>
+                        <!-- A saved password that has logged in here is not asked for again when it is refused;
+                             this is the way to replace it (ConnectionsViewModel.ReenterPasswordAsync). -->
+                        <MenuItem Header="Re-enter password…" Click="OnReenterPassword"
+                                  IsVisible="{Binding OffersPasswordReentry}"/>
                         <MenuItem Header="Refresh metadata" Click="OnRefreshServer" IsVisible="{Binding IsServer}"/>
                         <!-- "Which table is eating the disk" is the question a tree sorted by name cannot
                              answer (#76). On a database row, and only in the mode that has relation rows on

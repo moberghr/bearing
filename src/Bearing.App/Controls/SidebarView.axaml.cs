@@ -349,6 +349,12 @@ public partial class SidebarView : UserControl
             await Vm.Connections.DeleteConnectionAsync(server.Connection.Id);
     }
 
+    private async void OnReenterPassword(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && NodeOf(sender) is ServerNodeViewModel server)
+            await Vm.Connections.ReenterPasswordAsync(server.Connection.Id);
+    }
+
     private async void OnRefreshServer(object? sender, RoutedEventArgs e)
     {
         if (Vm is not null && NodeOf(sender) is ServerNodeViewModel server)
