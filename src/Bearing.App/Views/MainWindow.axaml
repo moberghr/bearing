@@ -187,13 +187,9 @@
                    Foreground="{DynamicResource Text.Faint}"
                    ToolTip.Tip="{x:Static app:AppVersion.Full}"/>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <!-- Environment: dot in its colour (grey for an untagged one) + its name in the light env colour. -->
+          <!-- Environment: its name in the light env colour. No coloured dot: it read as a connection-state light (that is ConnectionBeacon's job, §9.3a). -->
           <StackPanel x:Name="StatusEnvironment" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
                       IsVisible="{Binding Connections.ActiveEnvironmentLabel, Converter={x:Static ObjectConverters.IsNotNull}}">
-            <Panel Width="8" Height="8" VerticalAlignment="Center">
-              <Ellipse Fill="{DynamicResource Text.Muted}"/>
-              <Ellipse Fill="{Binding Connections.ActiveConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=dot}"/>
-            </Panel>
             <TextBlock Classes="status env" Text="{Binding Connections.ActiveEnvironmentLabel}"
                        Foreground="{Binding Connections.ActiveConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=label}"/>
             <Border Classes="sep"/>

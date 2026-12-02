@@ -266,7 +266,7 @@ Roll back, Commit + badge · commit-mode dropdown); Run / Explain / Format in `C
 left of the editor and outside AvaloniaEdit. Run exists **only** there. Bar, rail and editor share row 0 of
 `WorkspaceGrid` (rail runs up beside the bar to the tab strip, `EditorPaneEdge` on top); keep the results rows'
 indices — `ResultsPaneController` sets them by number. The project picker tops the sidebar
-(`Controls/ProjectPicker`); the status bar is `● Env | conn › db | safety note | status message`.
+(`Controls/ProjectPicker`); the status bar is `Env | conn › db | safety note | status message`.
 - Rail and window menus invoke **registered commands** through the registry the window hands in (§9.2); their
   tooltips/gestures come from the live keymap, synced after the resolvers are set (`WireChrome`).
 - Menus whose items depend on state are built on click and shown with `ShowAt` (§9.12's rule); fixed ones are
