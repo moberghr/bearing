@@ -195,7 +195,38 @@ public sealed record WriteConfirmation(
         + "Every statement in the batch is listed and confirmed. This is the guard being cautious, "
         + "not a finding about these statements.";
 
-    public string ConfirmLabel => Action == WriteAction.RunBatch ? "Run anyway" : "✓ Save";
+    /// <summary>The run button names where the write lands — "Run on production" (docs/redesign SPEC §3.9) —
+    /// so the click that proceeds says what it does. The environment when there is one, else the connection.</summary>
+    public string ConfirmLabel => Action == WriteAction.RunBatch
+        ? $"Run on {(string.IsNullOrWhiteSpace(Connection.Environment) ? Connection.Name : Connection.Environment.Trim())}"
+        : "✓ Save";
+
+    /// <summary>The dialog's small header (SPEC §3.9): "Production · prod - main › pagila". The environment is
+    /// shown as stored, first letter raised; the database is the one this connection runs against.</summary>
+    public string Context
+    {
+        get
+        {
+            var where = string.IsNullOrWhiteSpace(Connection.Database)
+                ? Connection.Name
+                : $"{Connection.Name} › {Connection.Database}";
+            if (string.IsNullOrWhiteSpace(Connection.Environment)) return where;
+            var env = Connection.Environment.Trim();
+            return $"{char.ToUpperInvariant(env[0])}{env[1..]} · {where}";
+        }
+    }
+
+    /// <summary>
+    /// What happens to the write once it runs (SPEC §3.9): held for Commit on a manual-commit connection, or
+    /// committed immediately. Read from the connection this was built with, which is the effective one — the
+    /// session's commit-mode override included. Null for an inline save, whose summary already says it is
+    /// one transaction.
+    /// </summary>
+    public string? CommitNote => Action != WriteAction.RunBatch
+        ? null
+        : CommitPolicy.IsManualCommit(Connection)
+            ? "It stays uncommitted until you commit."
+            : "It is committed as soon as it runs.";
 
     /// <summary>All statements as one copyable script. Batch statements carry whatever terminator the user
     /// typed (a blank-line-separated statement has none), so one is added where it's missing.</summary>

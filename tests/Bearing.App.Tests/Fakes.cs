@@ -50,18 +50,27 @@ internal sealed class FakeProvider : IDbProvider, IProviderRegistry
     public DbErrorKind ClassifyException(Exception exception)
     {
         for (Exception? e = exception; e is not null; e = e.InnerException)
+        {
+            // A refusal a password can't fix (see PostgresProvider): spelled with a code of the fake's own, because
+            // this fake keeps every other 28-class state on Authentication for the tests that already use 28000.
+            if (e.Message.Contains(LoginBlockedState, StringComparison.Ordinal)) return DbErrorKind.LoginBlocked;
             if (e.Message.Contains("28P01", StringComparison.OrdinalIgnoreCase)
                 || e.Message.Contains("28000", StringComparison.OrdinalIgnoreCase)
                 || e.Message.Contains("authentication failed", StringComparison.OrdinalIgnoreCase))
                 return DbErrorKind.Authentication;
+        }
         return DbErrorKind.Unknown;
     }
+
+    /// <summary>The fake's code for <see cref="DbErrorKind.LoginBlocked"/>, in a message or as a SQLSTATE.</summary>
+    public const string LoginBlockedState = "28BLK";
 
     private static DbErrorKind FromSqlState(string? sqlState) => sqlState switch
     {
         null => DbErrorKind.Unknown,
         "57014" => DbErrorKind.Canceled,
         "42601" or "0A000" => DbErrorKind.SyntaxOrShape,
+        LoginBlockedState => DbErrorKind.LoginBlocked,
         _ when sqlState.StartsWith("28", StringComparison.Ordinal) => DbErrorKind.Authentication,
         _ => DbErrorKind.Unknown,
     };
@@ -74,8 +83,26 @@ internal sealed class FakeProvider : IDbProvider, IProviderRegistry
         Interlocked.Increment(ref FactoriesCreated);
         LastPassword = password;
         LastInfo = info;
-        return new FakeFactory { TestResult = TestResult, TestThrows = TestThrows, Gate = ConnectGate };
+        return new FakeFactory
+        {
+            TestResult = TestResult,
+            TestThrows = TestThrows,
+            Gate = ConnectGate,
+            RefusedLogin = RefusesLogin
+                ?? (AcceptsPassword is { } accepts && !accepts(password)
+                    ? new InvalidOperationException("28P01: password authentication failed (fake)")
+                    : null),
+        };
     }
+
+    /// <summary>When set, a login with a password this refuses fails as the server would — the connection
+    /// test and every catalog read throw an authentication-classified error — so a test can model "nothing
+    /// saved / the wrong password" and "the right password" on one fake.</summary>
+    public Func<string?, bool>? AcceptsPassword;
+
+    /// <summary>When set, every login is refused with this, whatever the password — the connection test and
+    /// every catalog read throw it (a <see cref="LoginBlockedState"/> refusal, say).</summary>
+    public Exception? RefusesLogin;
 
     /// <summary>When set, every factory's connection test blocks on this gate — lets a test observe an
     /// attempt mid-flight (Connecting) and then cancel or complete it deterministically.</summary>
@@ -178,9 +205,12 @@ internal sealed class FakeFactory : IDbConnectionFactory
     public Exception? TestThrows;
     public TaskCompletionSource<bool>? Gate;
     public int DisposeCount;
+    /// <summary>The login this factory was built with is refused (see FakeProvider.AcceptsPassword).</summary>
+    public Exception? RefusedLogin;
 
     public async Task<bool> TestConnectionAsync(CancellationToken ct)
     {
+        if (RefusedLogin is not null) throw RefusedLogin;
         if (TestThrows is not null) throw TestThrows;
         if (Gate is not null) await Gate.Task.WaitAsync(ct); // blocks until released, throws on cancel
         return TestResult;
@@ -200,7 +230,9 @@ internal sealed class FakeMetadata : IMetadataReader
     public FakeMetadata(FakeFactory factory) => _factory = factory;
 
     public Task<IReadOnlyList<string>> GetDatabasesAsync(CancellationToken ct)
-        => Task.FromResult<IReadOnlyList<string>>(new[] { "app" });
+        => _factory.RefusedLogin is { } refused
+            ? Task.FromException<IReadOnlyList<string>>(refused)
+            : Task.FromResult<IReadOnlyList<string>>(new[] { "app" });
 
     /// <summary>When set, the load waits for the test to release it (see FakeProvider.MetadataGate).</summary>
     public TaskCompletionSource? Gate;
@@ -214,6 +246,7 @@ internal sealed class FakeMetadata : IMetadataReader
     public async Task<ISchemaSnapshot> LoadSnapshotAsync(string database, CancellationToken ct)
     {
         Interlocked.Increment(ref LoadCount);
+        if (_factory.RefusedLogin is { } refused) throw refused;
         if (Gate is not null) await Gate.Task.WaitAsync(ct);
         return Snapshot ?? new FakeSnapshot(database);
     }
@@ -609,12 +642,33 @@ internal sealed class FakeCredentialPrompt : ICredentialPrompt
 {
     private readonly Queue<string?> _answers;
     public int Calls { get; private set; }
+
+    /// <summary>The message each call was asked with (null = the dialog's own header), in order.</summary>
+    public List<string?> Messages { get; } = new();
     public FakeCredentialPrompt(params string?[] answers) => _answers = new Queue<string?>(answers);
     public Task<string?> RequestPasswordAsync(ConnectionInfo info, string? message, CancellationToken ct)
     {
         Calls++;
+        lock (Messages) Messages.Add(message);
         return Task.FromResult(_answers.Count > 0 ? _answers.Dequeue() : null);
     }
+}
+
+/// <summary>An in-memory <see cref="IVerifiedLogins"/> that counts what was asked of it.</summary>
+internal sealed class FakeVerifiedLogins : IVerifiedLogins
+{
+    private readonly HashSet<Guid> _ids = new();
+    public int Marks;
+    public int Forgets;
+
+    public FakeVerifiedLogins(params Guid[] verified)
+    {
+        foreach (var id in verified) _ids.Add(id);
+    }
+
+    public bool IsVerified(Guid connectionId) { lock (_ids) return _ids.Contains(connectionId); }
+    public void MarkVerified(Guid connectionId) { lock (_ids) { Marks++; _ids.Add(connectionId); } }
+    public void Forget(Guid connectionId) { lock (_ids) { Forgets++; _ids.Remove(connectionId); } }
 }
 
 /// <summary>Mints tokens from a per-call factory (call index → credential). Counts calls.</summary>
@@ -864,6 +918,23 @@ internal sealed class FakeDialogs : Bearing.App.Services.IDialogService
     }
     public Task<string?> PickOpenScriptAsync(string? startDir) => Task.FromResult<string?>(null);
     public Task<string?> PickImportFileAsync(string? startDir) => Task.FromResult<string?>(null);
+    /// <summary>How often the connections-import picker was asked (it always answers cancelled).</summary>
+    public int ConnectionsFilePicks { get; private set; }
+
+    public Task<string?> PickConnectionsFileAsync()
+    {
+        ConnectionsFilePicks++;
+        return Task.FromResult<string?>(null);
+    }
+
+    /// <summary>The suggested names the connections-export save picker was asked with (it always cancels).</summary>
+    public List<string> ConnectionsExportPicks { get; } = new();
+
+    public Task<string?> PickConnectionsExportFileAsync(string suggestedName)
+    {
+        ConnectionsExportPicks.Add(suggestedName);
+        return Task.FromResult<string?>(null);
+    }
     public void ShowSqlPreview(string sql, string title = "SQL preview — changes to save") { }
 }
 

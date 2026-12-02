@@ -53,6 +53,11 @@ public sealed class DemoWorkspace : IAsyncDisposable
     /// </summary>
     public ISecretStore Secrets { get; } = new NoSecretStore();
 
+    /// <summary>The demo's own record of verified logins, inside <see cref="_root"/> — never the real one in the
+    /// data directory. With <see cref="NoSecretStore"/> nothing is ever recorded in it; it exists so no demo
+    /// code path can reach the user's file.</summary>
+    public FileVerifiedLogins VerifiedLogins { get; private set; } = null!;
+
     /// <summary>
     /// Create the directory and the stores inside it. A unique name per launch, so two demo windows do not
     /// share a query log and neither inherits what the last one left behind — a demo that remembers the
@@ -68,6 +73,7 @@ public sealed class DemoWorkspace : IAsyncDisposable
             // file goes with the directory.
             QueryLog = new SqliteQueryLog(Path.Combine(root, "query-log.sqlite"), retentionDays: 0),
             RecentProjects = new FileRecentProjects(Path.Combine(root, "recent.json")),
+            VerifiedLogins = new FileVerifiedLogins(Path.Combine(root, "verified-logins.json")),
         };
         return workspace;
     }

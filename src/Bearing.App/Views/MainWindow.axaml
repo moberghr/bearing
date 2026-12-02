@@ -2,8 +2,10 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ae="using:AvaloniaEdit"
         xmlns:app="using:Bearing.App"
+        xmlns:input="using:Bearing.App.Input"
         xmlns:controls="using:Bearing.App.Controls"
         xmlns:vm="using:Bearing.App.ViewModels"
+        xmlns:conv="using:Bearing.App.Converters"
         xmlns:data="using:Bearing.Core.Data"
         x:Class="Bearing.App.Views.MainWindow"
         x:DataType="vm:ShellViewModel"
@@ -15,28 +17,6 @@
 
 
   <Window.Styles>
-    <!-- Server dropdown rows carry their own environment fill (issue #45), so the open list reads as a
-         stack of environments rather than a column of coloured dots. ReflectionBinding because a Style
-         setter inherits the Window's x:DataType (ShellViewModel) and compiled bindings are on by default;
-         the row's DataContext is the ConnectionInfo. -->
-    <Style Selector="ComboBox#ConnectionPicker ComboBoxItem">
-      <Setter Property="Background"
-              Value="{ReflectionBinding EnvironmentColor, Converter={StaticResource HexBrush}, ConverterParameter=0.16}"/>
-    </Style>
-
-    <!-- Toolbar pill selectors: compact, rounded, token-colored ComboBoxes. -->
-    <Style Selector="ComboBox.pill">
-      <Setter Property="Background" Value="{DynamicResource Bg.Editor}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Border.Control}"/>
-      <Setter Property="Foreground" Value="{DynamicResource Text.Primary}"/>
-      <Setter Property="CornerRadius" Value="7"/>
-      <Setter Property="MinHeight" Value="30"/>
-      <Setter Property="Height" Value="30"/>
-      <Setter Property="Padding" Value="10,0"/>
-      <Setter Property="VerticalContentAlignment" Value="Center"/>
-      <Setter Property="FontSize" Value="12.5"/>
-    </Style>
-
     <!-- Rail icon paths inherit the tile's Foreground so they recolor on hover/active. Sizing is NOT set
          here: Stretch="Uniform" + a fixed 20×20 box fit each glyph to its own ink bounds rather than to the
          24×24 grid the icons were drawn on, which is what left them optically unaligned (#5). The nav glyphs
@@ -47,24 +27,6 @@
       <Setter Property="StrokeThickness" Value="1.6"/>
       <Setter Property="StrokeLineCap" Value="Round"/>
       <Setter Property="StrokeJoin" Value="Round"/>
-    </Style>
-
-    <!-- Connection toggle: the power symbol, identical in all three states (CONNECTION_STATUS §5). Only
-         its stroke colour tracks the state, on the Status.* palette the beacon beside it uses. The glyph
-         used to mirror the status icon, which made the toolbar say the same thing twice and left neither
-         instance clearly the *control*; the beacon reports, this acts. StrokeThickness is in the geometry's
-         own 24-unit space (the Viewbox scales it down with everything else). -->
-    <Style Selector="Button#ConnectionToggle Path">
-      <Setter Property="Stroke" Value="{DynamicResource Status.Connected}"/>
-      <Setter Property="StrokeThickness" Value="2.2"/>
-      <Setter Property="StrokeLineCap" Value="Round"/>
-      <Setter Property="StrokeJoin" Value="Round"/>
-    </Style>
-    <Style Selector="Button#ConnectionToggle.connecting Path">
-      <Setter Property="Stroke" Value="{DynamicResource Status.Connecting}"/>
-    </Style>
-    <Style Selector="Button#ConnectionToggle.disconnected Path">
-      <Setter Property="Stroke" Value="{DynamicResource Status.Disconnected}"/>
     </Style>
 
     <!-- History rows: selected = steel-blue fill + 2px teal left border (design §4). -->
@@ -122,7 +84,7 @@
   <DockPanel LastChildFill="True">
 
     <!-- Menu bar (design §Interactions): hidden by default and revealed by an Alt tap, or pinned open by
-         Settings ▸ General ▸ Always show the menu bar. Docked above the toolbar so it sits at the very top
+         Settings ▸ General ▸ Always show the menu bar. Docked first so it sits at the very top
          when shown. Open/Save live only here. -->
     <Menu x:Name="MainMenu" DockPanel.Dock="Top" IsVisible="{Binding IsMenuVisible}" Background="{DynamicResource Bg.Window}"
           BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1">
@@ -135,13 +97,20 @@
         <MenuItem x:Name="MenuSave" Header="Save" Click="OnSaveClick"/>
         <MenuItem x:Name="MenuSaveAs" Header="Save As…" Click="OnSaveAsClick"/>
         <Separator/>
+        <!-- Tag names the command an item runs (OnMenuCommandClick): one code path with the palette and
+             the macOS bar, and the id MainMenuTests holds against AppMenuBar's File menu. -->
         <MenuItem Header="Import connections">
-          <MenuItem x:Name="MenuImportDBeaver" Header="From DBeaver…" Click="OnImportDBeaverClick"/>
+          <MenuItem Header="From DBeaver…" Tag="{x:Static input:CommandIds.ConnectionImportDBeaver}"
+                    Click="OnMenuCommandClick"/>
+          <MenuItem Header="From a Bearing export file…" Tag="{x:Static input:CommandIds.ConnectionImportFile}"
+                    Click="OnMenuCommandClick"/>
           <!-- Dev builds only (IsSeparateProfile), like the two menus in the connections panel. The three
                lists are meant to carry the same sources; this one had been left behind. -->
           <MenuItem x:Name="MenuImportInstalled" Header="From the installed Bearing…"
                     Click="OnImportFromInstalledClick" IsVisible="{Binding IsSeparateProfile}"/>
         </MenuItem>
+        <MenuItem Header="Export connections…" Tag="{x:Static input:CommandIds.ConnectionExport}"
+                  Click="OnMenuCommandClick"/>
         <Separator/>
         <MenuItem x:Name="MenuCloseTab" Header="Close Tab" Click="OnCloseCurrentTabClick"/>
       </MenuItem>
@@ -184,223 +153,69 @@
       </MenuItem>
     </Menu>
 
-    <!-- Toolbar (design §Toolbar): proj · | · server · › · database · Run -->
-    <Border DockPanel.Dock="Top" Height="46" Padding="8,0" Background="{DynamicResource Bg.Chrome}"
-            BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1">
-      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
-        <!-- Project selector + overflow (Rename/Open/New live here) -->
-        <ComboBox x:Name="ProjectCombo" Classes="pill" Width="200" ItemsSource="{Binding RecentProjects}"
-                  SelectionChanged="OnProjectSelectionChanged" ToolTip.Tip="Project">
-          <ComboBox.ItemTemplate>
-            <DataTemplate x:DataType="vm:RecentProjectItem">
-              <TextBlock Text="{Binding Name}" ToolTip.Tip="{Binding Directory}"/>
-            </DataTemplate>
-          </ComboBox.ItemTemplate>
-        </ComboBox>
-        <Button Content="⋯" Padding="8,4" ToolTip.Tip="Project actions">
-          <Button.Flyout>
-            <MenuFlyout>
-              <MenuItem Header="Rename project…" Click="OnRenameProjectClick"/>
-              <MenuItem Header="Open project…" Click="OnOpenProjectClick"/>
-              <MenuItem Header="New project…" Click="OnNewProjectClick"/>
-              <Separator/>
-              <MenuItem Header="Remove project…" Click="OnRemoveProjectClick"/>
-            </MenuFlyout>
-          </Button.Flyout>
-        </Button>
-
-        <!-- Explain: plans the statement under the caret. A click is the safe form — it runs nothing. The
-             measured form executes the statement, so it is not one click away by accident: it lives on this
-             button's right-click menu and in the Query menu, both labelled with what it does. -->
-        <Button x:Name="ExplainButton" Classes="rail" Theme="{StaticResource RailButton}" Width="30" Height="30"
-                Click="OnExplainClick" Margin="4,0,0,0"
-                ToolTip.Tip="Explain statement (Ctrl+Shift+E) — right-click to analyse">
-          <Button.ContextMenu>
-            <ContextMenu>
-              <MenuItem Header="Explain statement" Click="OnExplainClick"/>
-              <MenuItem Header="Explain and analyse (runs the statement)" Click="OnExplainAnalyzeClick"/>
-            </ContextMenu>
-          </Button.ContextMenu>
-          <Path Data="{StaticResource Icon.Explain}" Stroke="{DynamicResource Syntax.Func}" StrokeThickness="1.4"
-                Fill="Transparent" Stretch="Uniform" Width="15" Height="15"/>
-        </Button>
-
-        <Border Width="1" Height="22" Background="{DynamicResource Border}" Margin="4,0"/>
-
-        <!-- Server (connection) -->
-        <!-- Selection is driven from code-behind (SyncConnectionPicker), not bound: see MainWindow.Chrome.cs. -->
-        <!-- Environment is a *surface* here, never a dot (issue #45): a 9px coloured dot in this pill sat
-             two controls away from the connection-state dot and read as one, so a green environment meant
-             "connected" and a red one "disconnected". The whole pill is now the environment — filled with
-             the active connection's colour at 16% and outlined in it (design prototype toolbar: server
-             control, background rgba(env,.16), radius 7) — with an azure server glyph where the dot was.
-             A filled control can't be mistaken for a status light; an untagged connection fills to
-             Transparent and falls back to the bare pill. -->
-        <ComboBox x:Name="ConnectionPicker" Classes="pill" Width="210"
-                  ItemsSource="{Binding Connections.Connections}" SelectionChanged="OnConnectionSelected"
-                  BorderThickness="1"
-                  BorderBrush="{Binding Connections.ActiveConnectionColor, Converter={StaticResource HexBrush}}"
-                  Background="{Binding Connections.ActiveConnectionColor, Converter={StaticResource HexBrush}, ConverterParameter=0.16}"
-                  PlaceholderText="— server —" ToolTip.Tip="Server / connection">
-          <ComboBox.ItemTemplate>
-            <DataTemplate x:DataType="data:ConnectionInfo">
-              <!-- Tooltip is the full endpoint, user@host:port/database — the spelling the credential
-                   prompt and the connect-failure message use, so the three name a server identically
-                   (#79). Host alone made two instances on one box indistinguishable. -->
-              <StackPanel Orientation="Horizontal" Spacing="7"
-                          ToolTip.Tip="{Binding Converter={StaticResource ConnectionEndpoint}}">
-                <!-- Azure server glyph (Syntax.Func is the token, "server icon" and all). Not a status
-                     colour, and not the environment colour: it identifies the control, nothing more. -->
-                <!-- Nudged 2px down: Stretch="Uniform" centres the glyph in its box, but a box centred
-                     against a text line sits optically high against the letterforms. -->
-                <Path Data="{StaticResource Icon.Connections}" Stroke="{DynamicResource Syntax.Func}"
-                      StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
-                      Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center" Margin="0,2,0,0"/>
-                <!-- Name only — the endpoint is in the tooltip (the status bar shows connection *state*,
-                     not the host). 210px fixed: an endpoint here would truncate the names that are the
-                     control's whole point. The row is the environment
-                     plus its name. Name stays in normal text colour: tinting it with an arbitrary user hex
-                     is a contrast hazard on the dark theme, and the report called it out directly. -->
-                <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
-              </StackPanel>
-            </DataTemplate>
-          </ComboBox.ItemTemplate>
-        </ComboBox>
-
-        <!-- Connection status: beacon + label, 14px here and 13px in the status bar (design §2). The
-             state palette is its own — never the environment's — see ConnectionStatusView. -->
-        <controls:ConnectionStatusView VerticalAlignment="Center" BeaconSize="14"/>
-
-        <!-- Connect / cancel-connecting / disconnect toggle. One power glyph for all three; the state is
-             read off the beacon to its left, not off this button. -->
-        <Button x:Name="ConnectionToggle" Theme="{StaticResource IconToggleButton}" VerticalAlignment="Center"
-                Command="{Binding Connections.ToggleConnectionCommand}"
-                ToolTip.Tip="{Binding Connections.ToggleTip}"
-                Classes.connecting="{Binding Connections.IsConnecting}"
-                Classes.disconnected="{Binding Connections.IsDisconnected}">
-          <Viewbox Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center">
-            <!-- Pin the Panel to the icons' own 24×24 authoring grid. The power glyph's ink spans
-                 x 4..20 / y 3.5..19 — centred on (12,12) in that grid, but with an asymmetric origin
-                 offset. Sizing the Panel to the ink instead (no explicit size) loses that centring and the
-                 glyph renders off-centre in the button. This Path deliberately has no Stretch so
-                 StrokeThickness stays in 24-unit space and the Viewbox scales it down with the geometry. -->
-            <Panel Width="24" Height="24">
-              <Path Data="{StaticResource Icon.Power}"/>
-            </Panel>
-          </Viewbox>
-        </Button>
-
-        <TextBlock Text="›" VerticalAlignment="Center" Foreground="{DynamicResource Text.Faint}"/>
-
-        <!-- Database (switchable; lists all DBs on the server). Selection is driven in code-behind
-             (SyncDbPicker) because TabDatabases is populated asynchronously, which defeats a plain
-             SelectedItem binding's timing. -->
-        <ComboBox x:Name="DatabasePicker" Classes="pill" Width="150"
-                  ItemsSource="{Binding Connections.TabDatabases}" SelectionChanged="OnDatabaseSelected"
-                  PlaceholderText="— db —" ToolTip.Tip="Database (switch DB on this server)"/>
-
-        <!-- Run: understated 30×30 icon button. Doubles as Cancel while busy (Esc also cancels): the green
-             play triangle swaps to a red stop square while the selected tab's query is in flight. -->
-        <Button x:Name="RunButton" Classes="rail" Theme="{StaticResource RailButton}" Width="30" Height="30"
-                Click="OnRunClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Execution.RunButtonText}">
-          <Panel>
-            <Path Data="{StaticResource Icon.Run}" Fill="{DynamicResource Ok.Green}" Stretch="Uniform"
-                  Width="14" Height="14" IsVisible="{Binding !Execution.IsBusy}"/>
-            <Path Data="{StaticResource Icon.Stop}" Fill="{DynamicResource Error.Red}" Stretch="Uniform"
-                  Width="12" Height="12" IsVisible="{Binding Execution.IsBusy}"/>
-          </Panel>
-        </Button>
-
-        <!-- The commit mode, and the way to change it without opening the connection dialog (#131).
-             Always visible (unlike the two buttons beside it), because "which mode am I in" is a question
-             you have to be able to answer before running anything, not only once a transaction exists.
-             Marked when it differs from what the connection was saved as — the pill is a session override,
-             and a mode you cannot find in the dialog must not be a mystery. -->
-        <Button x:Name="CommitModeButton" Theme="{StaticResource ModePill}"
-                Click="OnCommitModeClick" Margin="6,0,0,0"
-                IsVisible="{Binding Execution.CommitModeVisible}"
-                Classes.manual="{Binding Execution.IsManualCommit}"
-                Classes.overridden="{Binding Execution.CommitModeIsOverridden}"
-                ToolTip.Tip="{Binding Execution.CommitModeTip}"
-                Content="{Binding Execution.CommitModeLabel}"/>
-
-        <!-- Manual-commit mode (#131): present only while this tab is holding a transaction, so an
-             ordinary connection's toolbar is unchanged. Beside Run because that is where the eye already is
-             and because this is what Run just did — #130 will move all three into the editor rail together.
-             Commit disables itself when a statement in the transaction failed; Rollback never does, since it
-             is the way out of exactly that state. -->
-        <Button x:Name="CommitButton" Classes="rail" Theme="{StaticResource RailButton}" Width="30" Height="30"
-                Click="OnCommitClick" Margin="6,0,0,0"
-                IsVisible="{Binding Execution.HasOpenTransaction}"
-                IsEnabled="{Binding Execution.CanCommit}"
-                ToolTip.Tip="{Binding Execution.TransactionTip}">
-          <Path Data="{StaticResource Icon.Commit}" Stroke="{DynamicResource Ok.Green}" StrokeThickness="1.8"
-                Fill="Transparent" Stretch="Uniform" Width="14" Height="14"/>
-        </Button>
-        <Button x:Name="RollbackButton" Classes="rail" Theme="{StaticResource RailButton}" Width="30" Height="30"
-                Click="OnRollbackClick" Margin="2,0,0,0"
-                IsVisible="{Binding Execution.HasOpenTransaction}"
-                IsEnabled="{Binding Execution.CanRollback}"
-                ToolTip.Tip="{Binding Execution.TransactionTip}">
-          <Path Data="{StaticResource Icon.Rollback}" Stroke="{DynamicResource Warn.Amber}" StrokeThickness="1.6"
-                Fill="Transparent" Stretch="Uniform" Width="14" Height="14"/>
-        </Button>
-
-        <Border Width="1" Height="22" Background="{DynamicResource Border}" Margin="4,0"/>
-        <Border Background="{DynamicResource Bg.Editor}" BorderBrush="{DynamicResource Border.Control}"
-                BorderThickness="1" CornerRadius="4" Padding="6,2" VerticalAlignment="Center"
-                ToolTip.Tip="Tap Alt for the menu bar">
-          <TextBlock Text="Alt" FontSize="{DynamicResource Font.Small}" Foreground="{DynamicResource Text.Dim}"/>
-        </Border>
-      </StackPanel>
-    </Border>
-
-    <!-- Status bar: 3px ConnectionBrush (environment color) line across the top edge — the one prominent
-         db-color surface, and unconditional: unlike the status dot it stays lit while disconnected, so the
-         "what am I pointed at" answer never disappears. Then the status dot + metadata. -->
-    <Border DockPanel.Dock="Bottom" Padding="8,4" Background="{DynamicResource Bg.Window}"
-            BorderBrush="{DynamicResource ConnectionBrush}" BorderThickness="0,3,0,0">
+    <!-- Status bar (docs/redesign SPEC §3.8): ● Environment | connection › database | safety note | the last
+         status message, and the version on the right. A 1px hairline, not the old 3px environment line; no
+         "Connected" (the connection bar's beacon says that) and no run timer (beside Run now). The status
+         message stays: it is how refusals and failures reach the user. -->
+    <Border DockPanel.Dock="Bottom" Padding="10,0" MinHeight="26" Background="{DynamicResource Bg.Window}"
+            BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0">
       <DockPanel LastChildFill="True">
+        <DockPanel.Styles>
+          <Style Selector="TextBlock.status">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Foreground" Value="{DynamicResource Text.Muted}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+          </Style>
+          <!-- An environment with no colour (dev) reads in secondary text; a coloured one takes its light
+               colour from the binding, which outranks this style. -->
+          <Style Selector="TextBlock.status.env">
+            <Setter Property="Foreground" Value="{DynamicResource Text.Code}"/>
+          </Style>
+          <Style Selector="Border.sep">
+            <Setter Property="Width" Value="1"/>
+            <Setter Property="Height" Value="12"/>
+            <Setter Property="Margin" Value="10,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Background" Value="{DynamicResource Border.Control}"/>
+          </Style>
+        </DockPanel.Styles>
         <!-- Running version, pinned right. Static data (AppVersion), so it binds with x:Static rather than
              going through the view-model to carry a constant. Tooltip carries the +git-sha form, which is
              what identifies the exact build in a bug report. -->
         <TextBlock DockPanel.Dock="Right" Text="{x:Static app:AppVersion.Label}"
-                   VerticalAlignment="Center" Margin="8,0,0,0" FontSize="{DynamicResource Font.Small}"
+                   VerticalAlignment="Center" Margin="8,0,0,0" FontSize="13"
                    Foreground="{DynamicResource Text.Faint}"
                    ToolTip.Tip="{x:Static app:AppVersion.Full}"/>
-        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <controls:ConnectionStatusView VerticalAlignment="Center" BeaconSize="13"/>
-          <TextBlock Text="·" Foreground="{DynamicResource Text.Faint}" VerticalAlignment="Center"/>
-          <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center"
-                     Foreground="{DynamicResource Text.Dim}"/>
-          <!-- Live execution timer: ticks while the selected tab's query runs, hidden otherwise. -->
-          <TextBlock Text="{Binding Execution.ElapsedText}" VerticalAlignment="Center"
-                     IsVisible="{Binding Execution.IsBusy}"
-                     Foreground="{DynamicResource Ok.Green}"/>
-          <!-- Uncommitted-transaction chip (#131). Beside the beacon and deliberately not on it: §9.3a gives
-               the beacon connection *state*, carried in its silhouette, and a transaction is not one — a
-               connection can be holding a transaction and be about to go down. A border rather than bare
-               text so it reads as a standing condition rather than as another status message, which is also
-               why it does not share StatusText's slot: that one is overwritten by the next thing that
-               happens, and this has to stay until the user ends it. -->
-          <Border x:Name="TransactionChip" CornerRadius="4" Padding="6,1" VerticalAlignment="Center"
-                  BorderThickness="1" IsVisible="{Binding Execution.HasOpenTransaction}"
-                  Classes.stale="{Binding Execution.TransactionIsStale}"
-                  ToolTip.Tip="{Binding Execution.TransactionTip}">
-            <Border.Styles>
-              <!-- Quiet while it is being worked in; amber once it has been idle past the warning
-                   threshold, or once a statement in it has failed. Both mean "this needs you now". -->
-              <Style Selector="Border">
-                <Setter Property="BorderBrush" Value="{DynamicResource Border.Control}"/>
-              </Style>
-              <Style Selector="Border.stale">
-                <Setter Property="BorderBrush" Value="{DynamicResource Warn.Amber}"/>
-              </Style>
-            </Border.Styles>
-            <TextBlock x:Name="TransactionChipText" Text="{Binding Execution.TransactionText}"
-                       FontSize="{DynamicResource Font.Small}"
-                       Foreground="{DynamicResource Text.Dim}"/>
-          </Border>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <!-- Environment: its name in the light env colour. No coloured dot: it read as a connection-state light (that is ConnectionBeacon's job, §9.3a). -->
+          <StackPanel x:Name="StatusEnvironment" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                      IsVisible="{Binding Connections.ActiveEnvironmentLabel, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <TextBlock Classes="status env" Text="{Binding Connections.ActiveEnvironmentLabel}"
+                       Foreground="{Binding Connections.ActiveConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=label}"/>
+            <Border Classes="sep"/>
+          </StackPanel>
+          <!-- connection › database -->
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                      IsVisible="{Binding Connections.SelectedTabConnection, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <TextBlock Classes="status" Foreground="{DynamicResource Text.Primary}"
+                       Text="{Binding Connections.SelectedTabConnection.Name, FallbackValue=''}"/>
+            <TextBlock Classes="status" Text="›" Margin="6,0" Foreground="{DynamicResource Text.Faint}"
+                       IsVisible="{Binding Connections.SelectedTabDatabase, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+            <TextBlock Classes="status" Text="{Binding Connections.SelectedTabDatabase}"/>
+          </StackPanel>
+          <!-- Safety note, from the connection's settings (read-only / writes ask). -->
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                      IsVisible="{Binding Connections.SafetyNote, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <Border Classes="sep"/>
+            <TextBlock x:Name="StatusSafetyNote" Classes="status" Text="{Binding Connections.SafetyNote}"/>
+          </StackPanel>
+          <!-- The last status message: refusals, failures, "Saved". -->
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                      IsVisible="{Binding StatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+            <Border Classes="sep"/>
+            <TextBlock x:Name="StatusMessage" Classes="status" Text="{Binding StatusText}"
+                       TextTrimming="CharacterEllipsis" MaxWidth="700"/>
+          </StackPanel>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -494,52 +309,83 @@
                OpenPaneLength="{Binding SidePaneWidth}" CompactPaneLength="0">
 
       <SplitView.Pane>
-        <controls:SidebarView x:Name="Sidebar"/>
+        <!-- Project picker on top of every panel (docs/redesign SPEC §3.3): it moved here from the removed
+             toolbar, and absorbed that toolbar's ⋯ project actions. Wired in MainWindow.Chrome.cs. -->
+        <DockPanel>
+          <Border DockPanel.Dock="Top" Padding="8,8,8,8" BorderBrush="{DynamicResource Border}"
+                  BorderThickness="0,0,0,1">
+            <controls:ProjectPicker x:Name="ProjectPicker"/>
+          </Border>
+          <controls:SidebarView x:Name="Sidebar"/>
+        </DockPanel>
       </SplitView.Pane>
 
       <!-- Workspace: tab strip + editor + results -->
       <DockPanel LastChildFill="True">
-        <Border DockPanel.Dock="Top" Padding="4,4,4,0" Background="{DynamicResource Bg.Chrome}"
-                BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1">
+        <!-- The strip's bottom hairline is drawn BEHIND the tabs, not as this border's own edge: the active tab
+             is opaque and reaches the strip's bottom, so it covers the line and runs straight into the
+             connection bar below it (docs/redesign SPEC §3.4 — "no bottom, so it merges into the bar"). -->
+        <Border DockPanel.Dock="Top" Background="{DynamicResource Bg.Chrome}">
+          <Panel>
+          <Border Height="1" VerticalAlignment="Bottom" Background="{DynamicResource Border}"/>
           <!-- Pinned tabs get their own row above the strip (#67): a fixed position you can build muscle
                memory for, which the churn of scratch tabs below never moves. Hidden entirely when nothing is
                pinned, rather than sitting there as an empty strip. Both rows scroll (#65).
                The strip scrolls; the + button is docked outside it so it can never be pushed off the right
                edge with the tabs (#65). A horizontal StackPanel measured the strip at infinite width, so the
                overflow was laid out and then clipped, with nothing to reach it by. -->
-          <DockPanel LastChildFill="True">
+          <DockPanel LastChildFill="True" Margin="4,4,4,0">
             <DockPanel.Styles>
-                <!-- Compact, underline-style tabs. Retemplated so the only selected marker is a
-                     bottom border at the tab's true bottom edge (Fluent's default draws an oversized
-                     font plus a mid-tab selection pipe). -->
+                <!-- Compact tabs (docs/redesign SPEC §3.4, DECISIONS #13). The outer border is the surface (clear
+                     when inactive, the editor panel when active); PART_Tint lays the environment colour over it
+                     (18% inactive; the active tab is filled, fading lighter toward its top). No outline.
+                     ReflectionBinding: these styles inherit the window's x:DataType, but inside the template
+                     the DataContext is the tab. Untagged → the same in grey (EnvironmentBrushConverter: a Text.Muted
+                     wash, an Env.Neutral fill), so a tab is a tab whether or not it has a colour. -->
                 <Style Selector="TabStripItem">
                   <Setter Property="FontSize" Value="13"/>
                   <Setter Property="FontWeight" Value="Normal"/>
                   <Setter Property="MinHeight" Value="0"/>
-                  <Setter Property="Padding" Value="10,5"/>
+                  <!-- Border + padding add up to the old 10px sides / 12px height exactly. A tab 2px wider
+                       stops two fitting where they used to, and the wrapped strip (#65) and its drag targets
+                       are measured in whole tabs. -->
+                  <Setter Property="Padding" Value="9,6,9,5"/>
                   <Setter Property="Margin" Value="0"/>
                   <Setter Property="Background" Value="Transparent"/>
                   <Setter Property="BorderBrush" Value="Transparent"/>
-                  <Setter Property="BorderThickness" Value="0,2,0,0"/>
+                  <!-- Constant thickness, transparent until active: the tab's size never changes with state. -->
+                  <Setter Property="BorderThickness" Value="1,1,1,0"/>
                   <Setter Property="Foreground" Value="{DynamicResource Text.Dim}"/>
-                  <Setter Property="Opacity" Value="0.8"/>
+                  <!-- The hover card belongs to the whole tab, padding and gaps included: on the header's
+                       StackPanel it only answered over the label and glyphs (a panel without a background is
+                       hit-tested through). A template, so each tab gets its own card. The right-click menu is
+                       resolved at the strip for the same reason (WireTabStrips). -->
+                  <Setter Property="ToolTip.Tip">
+                    <Template>
+                      <controls:TabTooltipCard/>
+                    </Template>
+                  </Setter>
                   <Setter Property="Template">
                     <ControlTemplate>
-                      <Border Background="{TemplateBinding Background}"
-                              BorderBrush="{TemplateBinding BorderBrush}"
-                              BorderThickness="{TemplateBinding BorderThickness}"
-                              CornerRadius="6,6,0,0"
-                              Padding="{TemplateBinding Padding}">
-                        <ContentPresenter Content="{TemplateBinding Content}"
-                                          ContentTemplate="{TemplateBinding ContentTemplate}"
-                                          VerticalAlignment="Center"/>
-                      </Border>
+                      <Panel>
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6,6,0,0">
+                          <!-- Background from the styles below, not here: a template value outranks a style, so
+                               the active tab's 30% could never replace it. -->
+                          <Border x:Name="PART_Tint" CornerRadius="6,6,0,0" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              VerticalAlignment="Center"/>
+                          </Border>
+                        </Border>
+                      </Panel>
                     </ControlTemplate>
                   </Setter>
                 </Style>
                 <Style Selector="TabStripItem:pointerover">
                   <Setter Property="Background" Value="{DynamicResource Bg.Hover}"/>
-                  <Setter Property="Opacity" Value="1"/>
                 </Style>
                 <!-- The pin toggle is hover-only: always-visible pins on every tab would put a permanent
                      mark on a strip we deliberately narrowed, and Chrome and VS Code both reveal their
@@ -570,22 +416,54 @@
                   <Setter Property="Opacity" Value="0.85"/>
                   <Setter Property="IsHitTestVisible" Value="True"/>
                 </Style>
-                <!-- Active tab: filled with the editor surface + a 2px top accent in ConnectionBrush. -->
+                <!-- Active tab: filled in the environment colour (grey when untagged), standing on the editor pane's
+                     unbroken line in the same colour (DECISIONS #13). Nothing on the tab's own 1px ring: the fill sits
+                     inside it, so every tab is spaced from its neighbour alike. -->
                 <Style Selector="TabStripItem:selected">
-                  <Setter Property="Background" Value="{DynamicResource Bg.Editor}"/>
-                  <Setter Property="BorderBrush" Value="{DynamicResource ConnectionBrush}"/>
+                  <Setter Property="Background" Value="Transparent"/>
+                  <Setter Property="BorderBrush" Value="Transparent"/>
                   <Setter Property="Foreground" Value="{DynamicResource Text.Primary}"/>
                   <Setter Property="FontWeight" Value="SemiBold"/>
-                  <Setter Property="Opacity" Value="1"/>
                 </Style>
                 <!-- …but only in the row that actually holds it. A TabStrip is always-selected, so the other
                      row keeps a selection of its own; without this both rows would look selected (#67). -->
+                <Style Selector="TabStripItem /template/ Border#PART_Tint">
+                  <Setter Property="Background"
+                          Value="{ReflectionBinding ConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=tabsurface}"/>
+                </Style>
+                <Style Selector="TabStrip:not(.dormant) TabStripItem:selected /template/ Border#PART_Tint">
+                  <Setter Property="Background"
+                          Value="{ReflectionBinding ConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=activesurface}"/>
+                </Style>
                 <Style Selector="TabStrip.dormant TabStripItem:selected">
                   <Setter Property="Background" Value="Transparent"/>
                   <Setter Property="BorderBrush" Value="Transparent"/>
                   <Setter Property="Foreground" Value="{DynamicResource Text.Dim}"/>
                   <Setter Property="FontWeight" Value="Normal"/>
-                  <Setter Property="Opacity" Value="0.8"/>
+                </Style>
+                <!-- The focused tab's title is white or near-black, whichever reads on its solid fill
+                     (EnvironmentPalette.OnFill) — the selected tab in the row that holds the selection. Every other
+                     title stays the plain grey (DECISIONS #13). The beacon beside it still owns state (§9.3a). -->
+                <Style Selector="TabStrip:not(.dormant) TabStripItem:selected TextBlock.title" x:DataType="vm:EditorTabViewModel">
+                  <Setter Property="Foreground"
+                          Value="{Binding ConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=onfill}"/>
+                </Style>
+                <!-- Pin and ✕ glyphs: the strip's grey, except on the focused tab's colour fill, where grey vanished on
+                     anything but a dark colour — there they take the title's colour (EnvironmentPalette.OnFill).
+                     Styled, not set on the shapes: a local value would outrank both. -->
+                <Style Selector=":is(Shape).glyph.stroke">
+                  <Setter Property="Stroke" Value="{DynamicResource Text.Dim}"/>
+                </Style>
+                <Style Selector=":is(Shape).glyph.fill">
+                  <Setter Property="Fill" Value="{DynamicResource Text.Dim}"/>
+                </Style>
+                <Style Selector="TabStrip:not(.dormant) TabStripItem:selected StackPanel :is(Shape).glyph.stroke" x:DataType="vm:EditorTabViewModel">
+                  <Setter Property="Stroke"
+                          Value="{Binding ConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=onfill}"/>
+                </Style>
+                <Style Selector="TabStrip:not(.dormant) TabStripItem:selected StackPanel :is(Shape).glyph.fill" x:DataType="vm:EditorTabViewModel">
+                  <Setter Property="Fill"
+                          Value="{Binding ConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=onfill}"/>
                 </Style>
             </DockPanel.Styles>
             <!-- Scrollbars Hidden, not Auto: the strip still scrolls (Shift+wheel, and every switch brings
@@ -619,13 +497,12 @@
                          mean to keep, and a close target two pixels from it is how you lose it. Unpin from
                          the right-click menu or Alt+P, then close. -->
                     <StackPanel Orientation="Horizontal" DoubleTapped="OnTabHeaderDoubleTapped"
-                                ContextRequested="OnTabContextRequested"
                                 Classes.dragging="{Binding IsDragging}">
                       <!-- Capped and ellipsized: a tab took its natural text width, so one long filename ate
-                           the strip and pushed the others off the edge. The tooltip carries the full name
+                           the strip and pushed the others off the edge. The hover card carries the full name
                            and its folder, so nothing is lost to the trim. -->
-                      <TextBlock Text="{Binding Header}" VerticalAlignment="Center"
-                                 ToolTip.Tip="{Binding HeaderTooltip}" MaxWidth="160"
+                      <TextBlock Text="{Binding Header}" VerticalAlignment="Center" Classes="title"
+                                 MaxWidth="160"
                                  TextTrimming="CharacterEllipsis"
                                  IsVisible="{Binding !IsRenaming}"/>
                       <!-- The rename box, as in the unpinned template: a pinned tab is the one most worth
@@ -655,27 +532,27 @@
                       <TextBlock Text="●" FontSize="{DynamicResource Font.Caption}" Margin="5,0,0,0" VerticalAlignment="Center"
                                  Foreground="{DynamicResource Accent.Brand}" ToolTip.Tip="Unsaved changes"
                                  IsVisible="{Binding IsDirty}"/>
-                      <controls:ConnectionBeacon Width="12" Height="12" Margin="6,0,0,0"
+                      <controls:ConnectionBeacon Width="14" Height="14" Margin="8,0,0,0"
                                                  VerticalAlignment="Center"
                                                  State="{Binding ConnectionState}"
-                                                 ToolTip.Tip="{Binding ConnectionDisplay}"
-                                                 IsVisible="{Binding ConnectionDisplay, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+                                                 ToolTip.Tip="{Binding ConnectionDisplay, StringFormat='{}{0} · connection failed'}"
+                                                 IsVisible="{Binding HasConnectionProblem}"/>
                                           <!-- Pin toggle (Tag names it for the strip's tunnel handler, as the ✕ does). Revealed on hover
                            by the TabStripItem:pointerover style below, so a strip at rest stays as quiet as it was
                            while the action stops being keyboard- and right-click-only. Filled head when pinned,
                            hollow when not: the same silhouette-carries-the-state rule as the connection beacon. -->
-                      <Border Background="Transparent" Cursor="Hand" Width="16" Height="16" Tag="pin"
-                              Margin="6,0,0,0" VerticalAlignment="Center" Classes="tabpin"
+                      <Border Background="Transparent" Cursor="Hand" Width="12" Height="12" Tag="pin"
+                              Margin="8,0,0,0" VerticalAlignment="Center" Classes="tabpin"
                               Classes.pinned="{Binding IsPinned}"
-                              ToolTip.Tip="{Binding PinTooltip}" PointerPressed="OnPinTabPressed">
+                              ToolTip.Tip="{Binding PinTooltip}" PointerPressed="OnPinTabPressed" PointerReleased="OnPinTabReleased">
                         <Panel Width="10" Height="10">
                           <Ellipse Width="6" Height="6" HorizontalAlignment="Center" VerticalAlignment="Top"
-                                   Stroke="{DynamicResource Text.Dim}" StrokeThickness="1.3"
+                                   Classes="glyph stroke" StrokeThickness="1.3"
                                    IsVisible="{Binding !IsPinned}"/>
                           <Ellipse Width="6" Height="6" HorizontalAlignment="Center" VerticalAlignment="Top"
-                                   Fill="{DynamicResource Text.Dim}" IsVisible="{Binding IsPinned}"/>
+                                   Classes="glyph fill" IsVisible="{Binding IsPinned}"/>
                           <Rectangle Width="1.3" Height="4" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                                     Fill="{DynamicResource Text.Dim}"/>
+                                     Classes="glyph fill"/>
                         </Panel>
                       </Border>
                       </StackPanel>
@@ -683,7 +560,7 @@
                 </TabStrip.ItemTemplate>
               </TabStrip>
             </ScrollViewer>
-            <Button DockPanel.Dock="Right" Content="+" Click="OnNewTabClick" Padding="8,2" Margin="6,0,0,0"
+            <Button x:Name="NewTabButton" DockPanel.Dock="Right" Content="+" Click="OnNewTabClick" Padding="8,2" Margin="6,0,0,0"
                     VerticalAlignment="Center" ToolTip.Tip="New editor tab (Ctrl+T)"/>
             <!-- The tab dropdown: every open tab, click one to go to it (Visual Studio's document-well
                  dropdown), carrying the count of tabs that are off the edge. Expanding the strip and the
@@ -691,13 +568,15 @@
                  Avalonia owns the open/close, and it is refilled on every open — a tab list is not a fixed
                  menu. Content and tooltip come from TabStripOverflow because the count comes from arranged
                  bounds, which no binding can see. -->
-            <!-- Width fixed at the same 40px TabStripOverflow reserves from the strip. The two numbers have to
-                 agree: the count is computed against a viewport already short by this much, so a chevron that
-                 measured wider would take space the count did not know about and the strip would re-flow the
-                 moment it appeared. -->
+            <!-- Width fixed at 40px, always visible: the count text changes inside it, never the button's
+                 footprint, so a new count cannot re-flow the strip it was read from (the #65 layout loop). -->
+            <!-- Height follows the + button's: the caret is drawn now (a glyph clipped), and an 8px path alone
+                 collapsed the button to a sliver — the text it replaced was what used to give it its height. -->
             <Button x:Name="TabOverflowButton" DockPanel.Dock="Right"
-                    Width="40" Padding="0" Margin="6,0,0,0" Content="▾"
-                    HorizontalContentAlignment="Center" VerticalAlignment="Center"/>
+                    Width="40" Padding="0" Margin="6,0,0,0"
+                    Height="{Binding #NewTabButton.Bounds.Height}"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                    VerticalAlignment="Center"/>
             <!-- Double-click the empty part of the strip to open a tab, as every browser does. Wired on the
                  scroller rather than the TabStrip: with few tabs the strip is only as wide as its items, so
                  the empty space to the right belongs to the scroller. The handler ignores double-clicks that
@@ -719,19 +598,18 @@
                 </TabStrip.ItemsPanel>
               <TabStrip.ItemTemplate>
                 <DataTemplate x:DataType="vm:EditorTabViewModel">
-                  <!-- Right-click: Rename / Save / Close / Reveal in Scripts / Open containing folder,
-                       built in code-behind for *this* tab (OnTabContextRequested), not the selected one. -->
+                  <!-- Right-click: Rename / Save / Close / Reveal in Scripts / Open containing folder, built in
+                       code-behind for *this* tab (OnTabContextRequested, wired on the strip), not the selected one. -->
                   <StackPanel Orientation="Horizontal" DoubleTapped="OnTabHeaderDoubleTapped"
-                              ContextRequested="OnTabContextRequested"
                               Classes.dragging="{Binding IsDragging}">
                     <!-- Header is the backing file's name (scratch included); the tooltip adds its folder.
                          Renaming swaps the label for a box in place (#39): Enter commits, Esc cancels,
                          clicking away commits. Both live in the tree; only one is visible. -->
                     <!-- Capped and ellipsized: a tab took its natural text width, so one long filename ate
-                         the strip and pushed the others off the edge. The tooltip carries the full name
+                         the strip and pushed the others off the edge. The hover card carries the full name
                          and its folder, so nothing is lost to the trim. -->
-                    <TextBlock Text="{Binding Header}" VerticalAlignment="Center"
-                               ToolTip.Tip="{Binding HeaderTooltip}" MaxWidth="160"
+                    <TextBlock Text="{Binding Header}" VerticalAlignment="Center" Classes="title"
+                               MaxWidth="160"
                                TextTrimming="CharacterEllipsis"
                                IsVisible="{Binding !IsRenaming}"/>
                     <TextBox Classes="inline" Text="{Binding RenameDraft, Mode=TwoWay}"
@@ -758,43 +636,41 @@
                     <TextBlock Text="●" FontSize="{DynamicResource Font.Small}" Margin="6,0,0,0" VerticalAlignment="Center"
                                Foreground="{DynamicResource Accent.Brand}" ToolTip.Tip="Unsaved changes"
                                IsVisible="{Binding IsDirty}"/>
-                    <!-- This tab's connection state, as a bare 12px beacon: no chip, no background, no
-                         padding, no border (CONNECTION_STATUS §3.3). It is a live readout, not a badge —
-                         if the session drops, every open tab reports it at once. The environment-washed
-                         chip it used to sit in is gone: the state palette must never share a surface with
-                         the environment palette, and a wash right under the mark is exactly that collision.
-                         State is per tab, not the toolbar's: a background tab on another server reads as
-                         disconnected while the selected one is live. The connection name lives on as the
-                         tooltip — an arbitrary user hex must never tint text (#45). -->
-                    <controls:ConnectionBeacon Width="12" Height="12" Margin="7,0,0,0"
+                    <!-- The tab's connection state, shown only when something is wrong (docs/redesign SPEC §3.4,
+                         DECISIONS #5: Disconnected, which includes "not opened yet"). A healthy tab carries no
+                         mark. Still the one state mark, on the state palette, never the environment hue (§9.3a);
+                         the tab's surface and title carry the environment (EnvironmentPalette). -->
+                    <controls:ConnectionBeacon Width="14" Height="14" Margin="8,0,0,0"
                                                VerticalAlignment="Center"
                                                State="{Binding ConnectionState}"
-                                               ToolTip.Tip="{Binding ConnectionDisplay}"
-                                               IsVisible="{Binding ConnectionDisplay, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+                                               ToolTip.Tip="{Binding ConnectionDisplay, StringFormat='{}{0} · connection failed'}"
+                                               IsVisible="{Binding HasConnectionProblem}"/>
                     <!-- Pin toggle (Tag names it for the strip's tunnel handler, as the ✕ does). Revealed on hover
                          by the TabStripItem:pointerover style below, so a strip at rest stays as quiet as it was
                          while the action stops being keyboard- and right-click-only. Filled head when pinned,
-                         hollow when not: the same silhouette-carries-the-state rule as the connection beacon. -->
-                    <Border Background="Transparent" Cursor="Hand" Width="16" Height="16" Tag="pin"
-                            Margin="6,0,0,0" VerticalAlignment="Center" Classes="tabpin"
+                         hollow when not: the same silhouette-carries-the-state rule as the connection beacon.
+                         12px, set 16px clear of the title and hugging the ✕ (same 30px as before, so no tab widens),
+                         and it acts on release: a press aimed at the title kept pinning the tab (owner, 2026-11-27). -->
+                    <Border Background="Transparent" Cursor="Hand" Width="12" Height="12" Tag="pin"
+                            Margin="16,0,0,0" VerticalAlignment="Center" Classes="tabpin"
                             Classes.pinned="{Binding IsPinned}"
-                            ToolTip.Tip="{Binding PinTooltip}" PointerPressed="OnPinTabPressed">
+                            ToolTip.Tip="{Binding PinTooltip}" PointerPressed="OnPinTabPressed" PointerReleased="OnPinTabReleased">
                       <Panel Width="10" Height="10">
                         <Ellipse Width="6" Height="6" HorizontalAlignment="Center" VerticalAlignment="Top"
-                                 Stroke="{DynamicResource Text.Dim}" StrokeThickness="1.3"
+                                 Classes="glyph stroke" StrokeThickness="1.3"
                                  IsVisible="{Binding !IsPinned}"/>
                         <Ellipse Width="6" Height="6" HorizontalAlignment="Center" VerticalAlignment="Top"
-                                 Fill="{DynamicResource Text.Dim}" IsVisible="{Binding IsPinned}"/>
+                                 Classes="glyph fill" IsVisible="{Binding IsPinned}"/>
                         <Rectangle Width="1.3" Height="4" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                                   Fill="{DynamicResource Text.Dim}"/>
+                                   Classes="glyph fill"/>
                       </Panel>
                     </Border>
                     <!-- Tag names it for the strip-level press handler, which tunnels and so would otherwise
                          select this tab on its way to closing it. -->
                     <Border Background="Transparent" Cursor="Hand" Width="16" Height="16" Tag="close"
-                            Margin="8,0,0,0" VerticalAlignment="Center" ToolTip.Tip="Close tab"
+                            Margin="2,0,0,0" VerticalAlignment="Center" ToolTip.Tip="Close tab"
                             PointerPressed="OnCloseTabPressed">
-                      <Path Data="M0,0 L8,8 M8,0 L0,8" Stroke="{DynamicResource Text.Dim}" StrokeThickness="1.4"
+                      <Path Data="M0,0 L8,8 M8,0 L0,8" Classes="glyph stroke" StrokeThickness="1.4"
                             StrokeLineCap="Round" Stretch="None"
                             HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
@@ -804,15 +680,29 @@
             </TabStrip>
             </ScrollViewer>
           </DockPanel>
+          </Panel>
         </Border>
 
         <!-- Editor / results split. The results row + splitter start collapsed (SetResultsVisible)
              and only appear once a run produces results; Ctrl+R toggles them thereafter. -->
         <Grid x:Name="WorkspaceGrid" RowDefinitions="2*,Auto,3*">
-          <ae:TextEditor x:Name="Editor" Grid.Row="0"
-                         ShowLineNumbers="True"
-                         FontFamily="{StaticResource MonoFontFamily}"
-                         Margin="4"/>
+          <!-- The editor pane: the action rail (#130) runs up beside the connection bar to the tab strip, and a
+               line in the active tab's environment colour tops both, so the tinted tab, the line and the
+               tinted rail read as one frame (owner, 2026-11-26, DECISIONS #12). The bar lives inside row 0 so
+               the results rows ResultsPaneController indexes are untouched. -->
+          <DockPanel Grid.Row="0">
+            <!-- Unbroken: the active tab, filled in the same colour, stands on it (DECISIONS #13); grey when untagged. -->
+            <controls:FrameEdge x:Name="EditorPaneEdge" DockPanel.Dock="Top" Height="2"
+                                Brush="{Binding Connections.ActiveConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=frame}"/>
+            <controls:EditorActionRail x:Name="EditorRail" DockPanel.Dock="Left"/>
+            <!-- The active tab's connection bar (docs/redesign SPEC §3.5): connection › database, the open
+                 transaction and the commit mode. Replaces the window-wide toolbar; wired in MainWindow.Chrome.cs. -->
+            <controls:ConnectionBar x:Name="ConnectionBar" DockPanel.Dock="Top"/>
+            <ae:TextEditor x:Name="Editor"
+                           ShowLineNumbers="True"
+                           FontFamily="{StaticResource MonoFontFamily}"
+                           Margin="4"/>
+          </DockPanel>
           <!-- The same PaneDivider as the seams between stacked results: a resize cursor, a grabbable hit
                area, and a grip under the pointer. A GridSplitter resolves the rows it resizes from its own
                Grid.Row and its parent, so it has to be a direct child of this grid. -->

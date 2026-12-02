@@ -4,6 +4,7 @@ using Bearing.Data.DynamoDb;
 using Bearing.Data.Postgres;
 using Bearing.Data.Search;
 using Bearing.Data.SqlServer;
+using Npgsql;
 using Xunit;
 
 namespace Bearing.Data.Tests;
@@ -18,6 +19,12 @@ namespace Bearing.Data.Tests;
 /// Pure: no server, no connection. Both providers classify from a code and a message, so all of it runs on a
 /// box with neither engine installed.
 /// </para>
+/// <para>
+/// The typed-exception-first ordering (a wrapper whose message says "Login failed" around a driver exception
+/// that says otherwise) is pinned here with real <c>PostgresException</c>s. <c>SqlException</c> and
+/// MySqlConnector 2.6's <c>MySqlException</c> have no public constructor: for those two engines the guard is <c>LoginClassificationLiveTests</c>, which wraps each real refusal the way the
+/// connect recipe does and requires the same verdict.
+/// </para>
 /// </summary>
 public class ProviderClassificationTests
 {
@@ -28,8 +35,9 @@ public class ProviderClassificationTests
 
     [Theory]
     [InlineData("28P01", DbErrorKind.Authentication)]   // invalid_password
-    [InlineData("28000", DbErrorKind.Authentication)]   // invalid_authorization_specification
-    [InlineData("28xyz", DbErrorKind.Authentication)]   // any 28-class
+    // The rest of class 28 refuses whatever password is sent (pg_hba, a NOLOGIN role): never a prompt.
+    [InlineData("28000", DbErrorKind.LoginBlocked)]     // invalid_authorization_specification
+    [InlineData("28xyz", DbErrorKind.LoginBlocked)]     // any other 28-class
     [InlineData("42601", DbErrorKind.SyntaxOrShape)]    // syntax_error
     [InlineData("0A000", DbErrorKind.SyntaxOrShape)]    // feature_not_supported
     [InlineData("57014", DbErrorKind.Canceled)]         // query_canceled
@@ -52,12 +60,113 @@ public class ProviderClassificationTests
         Assert.Equal(DbErrorKind.Unknown, provider.ClassifyException(new Exception("connection refused")));
     }
 
+    [Fact]
+    public void Postgres_reads_an_untyped_28000_as_a_blocked_login_not_a_wrong_password()
+    {
+        var provider = new PostgresProvider();
+        var blocked = new InvalidOperationException(
+            "Could not connect to 'prod'", new Exception("28000: no pg_hba.conf entry for host \"10.0.0.5\""));
+
+        Assert.Equal(DbErrorKind.LoginBlocked, provider.ClassifyException(blocked));
+        // A message naming both reads as the fixable one: the wrong password is checked first.
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(
+            new Exception("28P01: password authentication failed (after 28000)")));
+    }
+
+    [Theory]
+    [InlineData("28000: Peer authentication failed for user \"app\"")]
+    [InlineData("28000: Ident authentication failed for user \"app\"")]
+    [InlineData("28000: role \"app\" is not permitted to log in")]
+    public void Postgres_reads_an_untyped_28000_sentence_as_blocked_even_when_it_says_authentication_failed(string message)
+    {
+        // The connect recipe's wrapper quotes the server's sentence, and peer/ident refusals say "authentication
+        // failed" too — no password changes them, so 28000 has to win over the generic phrase.
+        var provider = new PostgresProvider();
+        var wrapped = new Exception($"Could not connect to 'prod' (db:5432): {message}");
+
+        Assert.Equal(DbErrorKind.LoginBlocked, provider.ClassifyException(wrapped));
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(
+            new Exception("Could not connect to 'prod' (db:5432): 28P01: password authentication failed for user \"app\"")));
+    }
+
+    [Theory]
+    [InlineData("LDAP authentication failed for user \"app\"")]
+    [InlineData("PAM authentication failed for user \"app\"")]
+    [InlineData("RADIUS authentication failed for user \"app\"")]
+    [InlineData("BSD authentication failed for user \"app\"")]
+    public void Postgres_reads_28000_from_a_password_method_as_a_wrong_password(string text)
+    {
+        // PostgreSQL reports only password/md5/scram failures as 28P01; LDAP, PAM, RADIUS and BSD refuse a wrong
+        // password with 28000 — and a different password is what fixes them, so they must still ask.
+        var provider = new PostgresProvider();
+        var typed = new PostgresException(text, "FATAL", "FATAL", "28000");
+
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(typed));
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(
+            new Exception($"Could not connect to 'prod' (db:5432): 28000: {text}", typed)));
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(
+            new Exception($"Could not connect to 'prod' (db:5432): 28000: {text}")));
+        Assert.Equal(DbErrorKind.Authentication, provider.Classify(Error("28000", text)));
+    }
+
+    [Theory]
+    [InlineData("Peer authentication failed for user \"app\"")]
+    [InlineData("GSSAPI authentication failed for user \"app\"")]
+    [InlineData("certificate authentication failed for user \"app\"")]
+    [InlineData("role \"app\" is not permitted to log in")]
+    [InlineData("no pg_hba.conf entry for host \"10.0.0.5\", user \"app\", database \"sales\"")]
+    public void Postgres_keeps_28000_from_a_method_no_password_changes_blocked(string text)
+    {
+        var provider = new PostgresProvider();
+
+        Assert.Equal(DbErrorKind.LoginBlocked, provider.ClassifyException(new PostgresException(text, "FATAL", "FATAL", "28000")));
+        Assert.Equal(DbErrorKind.LoginBlocked, provider.Classify(Error("28000", text)));
+    }
+
+    [Fact]
+    public void Postgres_reads_the_typed_sqlstate_before_the_wrappers_words()
+    {
+        // The real bug class: ConnectionSessionManager quotes the server's sentence in its wrapper, so the outer
+        // message can say one thing while the typed exception inside says another. The typed verdict wins.
+        var provider = new PostgresProvider();
+        var blocked = new PostgresException("role \"app\" is not permitted to log in", "FATAL", "FATAL", "28000");
+        var wrongPassword = new PostgresException("password authentication failed for user \"app\"", "FATAL", "FATAL", "28P01");
+
+        Assert.Equal(DbErrorKind.LoginBlocked, provider.ClassifyException(
+            new Exception("Could not connect to 'prod' (db:5432): password authentication failed", blocked)));
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(
+            new Exception("Could not connect to 'prod' (db:5432): 28000: no pg_hba.conf entry", wrongPassword)));
+    }
+
+    [Theory]
+    [InlineData("No password has been provided but the backend requires one (in SASL/SCRAM-SHA-256)")]
+    [InlineData("No password has been provided but the backend requires one (in MD5)")]
+    public void Postgres_reads_npgsqls_client_side_no_password_refusal_as_authentication(string message)
+    {
+        // Npgsql refuses a passwordless login itself, before the server's 28P01, with no SQLSTATE to read —
+        // the case a connection imported with nothing in the keychain meets first. Text measured on Npgsql
+        // 10.0.3 (LoginClassificationLiveTests pins it against the real server).
+        var provider = new PostgresProvider();
+
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(new Npgsql.NpgsqlException(message)));
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(
+            new InvalidOperationException("Could not connect to 'prod'", new Npgsql.NpgsqlException(message))));
+        // Only Npgsql's own refusal: the same words from anything else are not a reason to prompt.
+        Assert.Equal(DbErrorKind.Unknown, provider.ClassifyException(new Exception(message)));
+    }
+
     // ---- SQL Server: numbers, not SQLSTATEs ------------------------------------------------------
 
     [Theory]
     [InlineData("18456", DbErrorKind.Authentication)]   // login failed for user
+    // A wrong domain (NTLM) password can come back as 18452 as well as 18456 (#198): it must still ask.
     [InlineData("18452", DbErrorKind.Authentication)]   // login from an untrusted domain
-    [InlineData("4060", DbErrorKind.Authentication)]    // cannot open the requested database
+    // Refusals no password changes: never a prompt.
+    [InlineData("4060", DbErrorKind.LoginBlocked)]      // cannot open the requested database
+    [InlineData("18470", DbErrorKind.LoginBlocked)]     // login disabled
+    [InlineData("18486", DbErrorKind.LoginBlocked)]     // locked out
+    [InlineData("18487", DbErrorKind.LoginBlocked)]     // password expired
+    [InlineData("18488", DbErrorKind.LoginBlocked)]     // password must be changed
     [InlineData("0", DbErrorKind.Canceled)]             // "Operation cancelled by user."
     [InlineData("102", DbErrorKind.SyntaxOrShape)]      // incorrect syntax near
     [InlineData("1033", DbErrorKind.SyntaxOrShape)]     // ORDER BY invalid in a subquery
@@ -71,6 +180,9 @@ public class ProviderClassificationTests
 
     [Theory]
     [InlineData("1045", DbErrorKind.Authentication)]   // access denied (using password)
+    [InlineData("1698", DbErrorKind.Authentication)]   // socket-auth refusal; MariaDB may still take a password
+    [InlineData("1820", DbErrorKind.LoginBlocked)]     // password must be reset first
+    [InlineData("1862", DbErrorKind.LoginBlocked)]     // password expired
     [InlineData("1317", DbErrorKind.Canceled)]         // query execution was interrupted
     [InlineData("1064", DbErrorKind.SyntaxOrShape)]    // parse error
     // Access denied to a database, on a statement of a session that is already in (`use other_db`,
@@ -79,6 +191,17 @@ public class ProviderClassificationTests
     [InlineData("1044", DbErrorKind.Unknown)]
     public void MySql_classifies_a_statement_by_error_number(string number, DbErrorKind expected)
         => Assert.Equal(expected, new Bearing.Data.MySql.MySqlProvider().Classify(Error(number)));
+
+    [Fact]
+    public void MySql_reads_an_untyped_access_denied_by_whether_it_names_a_database()
+    {
+        var provider = new Bearing.Data.MySql.MySqlProvider();
+
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(new InvalidOperationException(
+            "Could not connect", new Exception("Access denied for user 'app'@'10.0.0.5' (using password: YES)"))));
+        Assert.Equal(DbErrorKind.LoginBlocked, provider.ClassifyException(new InvalidOperationException(
+            "Could not connect", new Exception("Access denied for user 'app'@'%' to database 'sales'"))));
+    }
 
     [Fact]
     public void SqlServer_does_not_read_a_postgres_sqlstate_as_anything()
@@ -98,6 +221,44 @@ public class ProviderClassificationTests
 
         Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(wrapped));
         Assert.Equal(DbErrorKind.Unknown, provider.ClassifyException(new Exception("network path not found")));
+    }
+
+    [Theory]
+    [InlineData("Cannot open database \"sales\" requested by the login. The login failed.\nLogin failed for user 'app'.")]
+    [InlineData("Login failed for user 'app'. Reason: The account is disabled.")]
+    [InlineData("Login failed for user 'app'. Reason: The account is locked out.")]
+    [InlineData("Login failed for user 'app'. Reason: The password of the account has expired.")]
+    [InlineData("Login failed for user 'app'. Reason: The password of the account must be changed.")]
+    public void SqlServer_reads_an_untyped_refusal_no_password_can_fix_as_blocked(string message)
+    {
+        // Every one of these also says "Login failed": the blocked sentence has to be matched first, or the
+        // wrapper ConnectionSessionManager builds would read a missing database as a wrong password.
+        var provider = new SqlServerProvider();
+        var wrapped = new Exception($"Could not connect to 'sqlprod' (db:1433): {message}");
+
+        Assert.Equal(DbErrorKind.LoginBlocked, provider.ClassifyException(wrapped));
+    }
+
+    [Fact]
+    public void SqlServer_reads_an_untyped_untrusted_domain_refusal_as_a_password_problem()
+    {
+        // 18452's sentence: what a wrong NTLM domain password can produce (#198) — so it asks, like 18456.
+        var provider = new SqlServerProvider();
+
+        Assert.Equal(DbErrorKind.Authentication, provider.ClassifyException(new Exception(
+            "Could not connect to 'sqlprod' (db:1433): Login failed. The login is from an untrusted domain and "
+            + "cannot be used with Integrated authentication.")));
+    }
+
+    [Theory]
+    [InlineData("Your password has expired. To log in you must change it using a client that supports expired passwords.")]
+    [InlineData("You must reset your password using ALTER USER statement before executing this statement.")]
+    public void MySql_reads_an_untyped_expired_password_as_blocked(string message)
+    {
+        var provider = new Bearing.Data.MySql.MySqlProvider();
+
+        Assert.Equal(DbErrorKind.LoginBlocked,
+            provider.ClassifyException(new Exception($"Could not connect to 'my' (db:3306): {message}")));
     }
 
     // ---- DynamoDB: AWS error codes and the SDK's own exceptions ----------------------------------

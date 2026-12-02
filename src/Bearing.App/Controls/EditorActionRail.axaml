@@ -1,0 +1,66 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:conv="using:Bearing.App.Converters"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Bearing.App.ViewModels"
+             x:Class="Bearing.App.Controls.EditorActionRail"
+             x:DataType="vm:ShellViewModel">
+  <!-- The editor's action rail (#130, DBeaver-style): Run, Explain and Format in a fixed column down the left of
+       the editor, where the statement you are about to act on is. Chrome beside AvaloniaEdit, not an editor
+       margin — margins scroll and are measured per visual line; these buttons stay put. Every button is a
+       registered command (§9.2), so this is a third set of call sites (menu, connection bar) for one table. -->
+  <UserControl.Styles>
+    <Style Selector="Button.rail">
+      <Setter Property="Width" Value="24"/>
+      <Setter Property="Height" Value="24"/>
+      <Setter Property="Margin" Value="0,1"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
+    </Style>
+  </UserControl.Styles>
+  <Border Width="28" Background="{DynamicResource Bg.Editor}"
+          BorderBrush="{DynamicResource Border}" BorderThickness="0,0,1,0">
+    <!-- The active tab's environment at the surface tint, the same wash as the active tab: a
+         surface, so §9.3a holds (state stays on the beacon). No colour → transparent. -->
+    <Border x:Name="RailWash"
+            Background="{Binding Connections.ActiveConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=surface}">
+    <StackPanel Margin="0,4,0,0">
+      <!-- Run, or Stop while this tab's statement runs (Esc cancels from anywhere, too). -->
+      <!-- Right-click: Run all statements, which has no button of its own (and ships unbound). -->
+      <Button x:Name="RailRunButton" Classes="rail" Theme="{StaticResource RailButton}"
+              Click="OnRunClick" AutomationProperties.Name="{Binding Execution.RunButtonLabel}">
+        <Button.ContextMenu>
+          <ContextMenu>
+            <MenuItem Header="Run statement" Click="OnRunClick"/>
+            <MenuItem Header="Run all statements" Click="OnRunAllClick"/>
+          </ContextMenu>
+        </Button.ContextMenu>
+        <Panel>
+          <Path Data="{StaticResource Icon.Run}" Fill="{DynamicResource Ok.Green}" Stretch="Uniform"
+                Width="11" Height="11" IsVisible="{Binding !Execution.IsBusy}"/>
+          <Path Data="{StaticResource Icon.Stop}" Fill="{DynamicResource Error.Red}" Stretch="Uniform"
+                Width="9" Height="9" IsVisible="{Binding Execution.IsBusy}"/>
+        </Panel>
+      </Button>
+      <!-- Explain plans the statement and runs nothing. The measured form executes it, so it is a deliberate
+           second step on the right-click menu, never this button's click. -->
+      <Button x:Name="RailExplainButton" Classes="rail" Theme="{StaticResource RailButton}"
+              Click="OnExplainClick" AutomationProperties.Name="Explain plan">
+        <Button.ContextMenu>
+          <ContextMenu>
+            <MenuItem Header="Explain plan" Click="OnExplainClick"/>
+            <MenuItem Header="Explain and analyse (runs the statement)" Click="OnExplainAnalyzeClick"/>
+          </ContextMenu>
+        </Button.ContextMenu>
+        <Path Data="{StaticResource Icon.Explain}" Stroke="{DynamicResource Syntax.Func}" StrokeThickness="1.4"
+              StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" Stretch="Uniform" Width="12" Height="12"/>
+      </Button>
+      <!-- Format sits apart from the two that execute: it changes the text, not the database. -->
+      <Border Height="1" Width="14" Margin="0,5" HorizontalAlignment="Center" Background="{DynamicResource Border}"/>
+      <Button x:Name="RailFormatButton" Classes="rail" Theme="{StaticResource RailButton}"
+              Click="OnFormatClick" AutomationProperties.Name="Format SQL">
+        <Path Data="{StaticResource Icon.Format}" Stroke="{DynamicResource Text.Dim}" StrokeThickness="1.6"
+              StrokeLineCap="Round" Stretch="Uniform" Width="11" Height="11"/>
+      </Button>
+    </StackPanel>
+    </Border>
+  </Border>
+</UserControl>

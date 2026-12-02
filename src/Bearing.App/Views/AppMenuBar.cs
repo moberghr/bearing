@@ -164,6 +164,8 @@ internal sealed class AppMenuBar
             Add(m, CommandIds.FileSaveAs, "Save As…");
             m.Add(new NativeMenuItemSeparator());
             Add(m, CommandIds.ConnectionImportDBeaver, "Import Connections from DBeaver…");
+            Add(m, CommandIds.ConnectionImportFile, "Import Connections from File…");
+            Add(m, CommandIds.ConnectionExport, "Export Connections…");
             Add(m, CommandIds.HistoryExport, "Export Query History…");
             m.Add(new NativeMenuItemSeparator());
             Add(m, CommandIds.TabClose, "Close Tab");
@@ -273,7 +275,9 @@ internal sealed class AppMenuBar
         {
             return;
         }
-        var item = new NativeMenuItem(header);
+        // CommandParameter only names the command (no Command is set, so nothing reads it on a click): it is
+        // what MainMenuTests holds the in-window bar's File menu against, so the two can't drift.
+        var item = new NativeMenuItem(header) { CommandParameter = commandId };
         item.Click += (_, _) => Fire(item, () => Click(command, _window.IsActive, () => _editor.TextArea.Focus()));
         _wired.Add((item, command));
         menu.Add(item);

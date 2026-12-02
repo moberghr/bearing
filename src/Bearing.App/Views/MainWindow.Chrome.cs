@@ -62,7 +62,12 @@ public partial class MainWindow
     private void WireTabStrips()
     {
         foreach (var strip in new[] { PinnedTabStrip, TabStrip })
+        {
             strip.AddHandler(InputElement.PointerPressedEvent, OnTabStripPressed, RoutingStrategies.Tunnel);
+            // On the strip, resolved to the tab under the pointer, so the whole tab answers a right-click — on
+            // the header's StackPanel only the label and glyphs did.
+            strip.ContextRequested += OnTabContextRequested;
+        }
     }
 
     /// <summary>Which button a press was, read from the window so it does not depend on a hit target.</summary>
@@ -115,7 +120,7 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// The tab's pin toggle: pin an unpinned tab, unpin a pinned one.
+    /// The tab's pin toggle: pin an unpinned tab, unpin a pinned one, on a left click released over it.
     /// <para>
     /// Left button only, matching the ✕ — a right-click here is opening the tab's context menu (which has
     /// the same action as a menu item), and a middle-click is the header's close gesture.
@@ -123,11 +128,27 @@ public partial class MainWindow
     /// </summary>
     private void OnPinTabPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (sender is not Control { DataContext: EditorTabViewModel tab } target) return;
+        if (sender is not Control target) return;
         if (!TabPointerGestures.ActivatesCloseButton(e.GetCurrentPoint(target).Properties.PointerUpdateKind)) return;
+        // Claimed on press (nothing else may select or drag from here), acted on at release — and only if the
+        // pointer is still on the toggle, so a press that slips onto it can be dragged off again.
         e.Handled = true;
+        _pinPressed = target;
+    }
+
+    private void OnPinTabReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        var pressed = _pinPressed;
+        _pinPressed = null;
+        if (sender is not Control { DataContext: EditorTabViewModel tab } target || !ReferenceEquals(pressed, target)) return;
+        if (e.InitialPressMouseButton != MouseButton.Left) return;
+        e.Handled = true;
+        if (!new Rect(target.Bounds.Size).Contains(e.GetPosition(target))) return;
         Vm?.Workspace.SetPinned(tab, !tab.IsPinned);
     }
+
+    /// <summary>The pin toggle a left press landed on, until its release.</summary>
+    private Control? _pinPressed;
 
     private async void OnCloseTabPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -265,7 +286,7 @@ public partial class MainWindow
     /// </summary>
     private void OnTabContextRequested(object? sender, ContextRequestedEventArgs e)
     {
-        if (Vm is not { } vm || sender is not Control { DataContext: EditorTabViewModel tab } host) return;
+        if (Vm is not { } vm || TabHeaderParts.Tab(e.Source) is not (var host, var tab)) return;
 
         // The editor control holds the selected tab's live buffer, so both the Save action and the
         // is-there-anything-to-save test have to see what's on screen, not the last-synced text.
@@ -351,11 +372,27 @@ public partial class MainWindow
 
     // ---- projects ----
 
-    private async void OnProjectSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    /// <summary>Hand the sidebar's project picker and the editor rail what only the window has: its dialogs and
+    /// its command registry (§9.2 — the rail's buttons invoke registered commands).</summary>
+    private void WireChrome()
     {
-        if (_suppressProjectChange || Vm is null) return;
-        if (ProjectCombo.SelectedItem is RecentProjectItem item && item.Directory != Vm.ProjectDirectory)
-            await Vm.OpenProjectAsync(item.Directory);
+        ProjectPicker.SwitchTo = SwitchProject;
+        ProjectPicker.Rename = () => OnRenameProjectClick(null, new RoutedEventArgs());
+        ProjectPicker.OpenProject = () => OnOpenProjectClick(null, new RoutedEventArgs());
+        ProjectPicker.NewProject = () => OnNewProjectClick(null, new RoutedEventArgs());
+        ProjectPicker.Remove = () => OnRemoveProjectClick(null, new RoutedEventArgs());
+
+        EditorRail.Commands = _commands.Get;
+        EditorRail.Gestures = id => _dispatcher.Keymap.DisplayGesture(id);
+        // The window's first SyncMenuGestures ran before these resolvers existed; give both their keys now.
+        EditorRail.SyncGestures();
+    }
+
+    /// <summary>The picker and the palette's select.project: open another recent project.</summary>
+    private async void SwitchProject(RecentProjectItem item)
+    {
+        if (Vm is null || item.Directory == Vm.ProjectDirectory) return;
+        await Vm.OpenProjectAsync(item.Directory);
     }
 
     private async void OnRenameProjectClick(object? sender, RoutedEventArgs e)
@@ -399,23 +436,6 @@ public partial class MainWindow
         await RunAsync();
     }
 
-    /// <summary>Flip the selected connection between auto and manual commit for this session (#131).</summary>
-    private void OnCommitModeClick(object? sender, RoutedEventArgs e) => Vm?.Execution.ToggleCommitMode();
-
-    /// <summary>Commit the selected tab's manual-commit transaction (#131). The same call the palette's
-    /// <c>transaction.commit</c> makes, so the button is a second call site for one command (§9.2) rather
-    /// than a second implementation.</summary>
-    private async void OnCommitClick(object? sender, RoutedEventArgs e)
-    {
-        if (Vm is { } vm) await vm.Execution.CommitTransactionAsync();
-    }
-
-    /// <inheritdoc cref="OnCommitClick"/>
-    private async void OnRollbackClick(object? sender, RoutedEventArgs e)
-    {
-        if (Vm is { } vm) await vm.Execution.RollbackTransactionAsync();
-    }
-
     /// <summary>Re-render the visuals that read a type-scale token once rather than binding it (#52).</summary>
     internal void RefreshTypeScale() => ResultsView.RefreshTypeScale();
 
@@ -428,78 +448,6 @@ public partial class MainWindow
     private void OnHistoryClick(object? sender, RoutedEventArgs e) => Vm?.ShowPanel(SidePanel.History);
 
     private async void OnSettingsClick(object? sender, RoutedEventArgs e) => await OpenSettingsAsync();
-
-    // ---- database pill selection (driven in code; async ItemsSource defeats a plain binding) ----
-    private bool _syncingDb;
-
-    private void SyncDbPicker()
-    {
-        if (Vm is null) return;
-        _syncingDb = true;
-        DatabasePicker.SelectedItem = Vm.Connections.SelectedTabDatabase; // matched by value; null → placeholder
-        _syncingDb = false;
-    }
-
-    private void OnDatabaseSelected(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_syncingDb || Vm is null) return;
-        if (DatabasePicker.SelectedItem is string db) Vm.Connections.SelectedTabDatabase = db;
-    }
-
-    // ---- server (connection) pill selection ----
-    //
-    // Driven in code for the same reason as the database pill, plus one this pill has on its own: a
-    // `SelectedItem` binding cannot repair a selection the ComboBox has *lost*. `RefreshConnections()`
-    // rebuilds the list with Clear() + N adds, which drops the rendered selection, and the
-    // `OnPropertyChanged(nameof(SelectedTabConnection))` that follows re-pushes the value the binding
-    // already holds — a no-op. That left the pill on its "— server —" placeholder while the tab, the
-    // accent, and the database pill all still knew the connection, and a tab switch (which only re-raises
-    // the same property) could not heal it either.
-    //
-    // SyncConnectionPicker assigns null *first*, so every sync is a real change and any lost selection is
-    // restored. Write-back also no longer nulls the tab's connection when the list is cleared: only a
-    // ConnectionInfo the user actually picked is pushed to the view-model.
-    private bool _syncingConnection;
-    private bool _connectionSyncQueued;
-
-    private void SyncConnectionPicker()
-    {
-        if (Vm is null) return;
-        if (ConnectionPicker.IsDropDownOpen) return;   // don't yank the list out from under the user
-        _syncingConnection = true;
-        ConnectionPicker.SelectedItem = null;          // force a change even when the value is unchanged
-        ConnectionPicker.SelectedItem = Vm.Connections.SelectedTabConnection;
-        _syncingConnection = false;
-    }
-
-    /// <summary>
-    /// Sync once the current notification has unwound. Same hazard as <c>OnTabDatabasesChanged</c> — the
-    /// ComboBox's own ItemsSourceView subscribes after this window does, so assigning a selection from
-    /// inside a CollectionChanged (or from inside the SelectionChanged this assignment itself raises)
-    /// re-enters the selection model over a list it still reports the old contents of.
-    /// </summary>
-    private void QueueConnectionPickerSync()
-    {
-        if (_connectionSyncQueued) return;
-        _connectionSyncQueued = true;
-        Dispatcher.UIThread.Post(() =>
-        {
-            _connectionSyncQueued = false;
-            SyncConnectionPicker();
-        });
-    }
-
-    private void OnConnectionsListChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
-        => QueueConnectionPickerSync();
-
-    private void OnConnectionSelected(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_syncingConnection || Vm is null) return;
-        // Only a real pick writes back. A Clear() during a list rebuild also raises this with a null
-        // selection, and treating that as the user choosing "no connection" would unset the tab's server.
-        if (ConnectionPicker.SelectedItem is Bearing.Core.Data.ConnectionInfo c)
-            Vm.Connections.SelectedTabConnection = c;
-    }
 
     // ---- menu & rail click handlers ----
 

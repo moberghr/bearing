@@ -55,6 +55,14 @@ public interface IConnectionSessionManager : IAsyncDisposable
     Task<ConnectionSession> GetOrConnectAsync(ConnectionInfo info, CancellationToken ct);
 
     /// <summary>
+    /// <see cref="GetOrConnectAsync"/> for a connect the <b>user</b> asked for (the Connect button): a refused
+    /// login is retried once after refreshing the credential, which for a stored-password connection asks for
+    /// the password and saves it once the retry worked (<see cref="AuthRetry"/>). Background work must call
+    /// <see cref="GetOrConnectAsync"/>, which never retries and so never prompts on a failure.
+    /// </summary>
+    Task<ConnectionSession> ConnectForUserAsync(ConnectionInfo info, CancellationToken ct);
+
+    /// <summary>
     /// Connect (or reuse) as <see cref="GetOrConnectAsync"/> does, and atomically take a lease that keeps
     /// the session from being disposed while the returned lease is held. Dispose the lease when the query
     /// finishes. Use this around any execution so an idle sweep / evict / database switch can't tear the
@@ -78,6 +86,15 @@ public interface IConnectionSessionManager : IAsyncDisposable
     /// each other and stay stable while a tab moves between databases or the idle sweep reclaims a pool.
     /// It can be true with no pool open — the next query rebuilds one from the cached credential.</summary>
     bool IsLinked(Guid connectionId);
+
+    /// <summary>
+    /// True when the latest connect attempt on this connection failed — the server refused, could not be
+    /// reached, or an SSH tunnel to it dropped — and nothing has succeeded since. False for a connection that
+    /// was never tried, one that was cancelled or whose password prompt was dismissed, and one disconnected on
+    /// purpose. Separates "something is wrong" from "not opened yet", which <see cref="IsLinked"/> alone
+    /// cannot. Changes raise <see cref="LinkChanged"/>.
+    /// </summary>
+    bool LastConnectFailed(Guid connectionId);
 
     /// <summary>Load the schema snapshot for a session if not already loaded (idempotent, single-flight).</summary>
     Task<ISchemaSnapshot?> EnsureSchemaAsync(ConnectionSession session, CancellationToken ct);

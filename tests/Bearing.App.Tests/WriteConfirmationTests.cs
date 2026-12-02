@@ -23,6 +23,36 @@ public class WriteConfirmationTests
         RequireWriteConfirmation = guarded,
     };
 
+    // ---- docs/redesign SPEC §3.9 ------------------------------------------------------------------
+
+    [Fact]
+    public void The_context_line_names_environment_connection_and_database()
+    {
+        var conn = Conn(env: "production") with { Database = "pagila" };
+        Assert.Equal("Production · prod-eu › pagila",
+            WriteConfirmation.ForBatch(conn, WriteGuard.Describe("delete from rental;")).Context);
+        Assert.Equal("prod-eu",
+            WriteConfirmation.ForBatch(Conn(env: ""), WriteGuard.Describe("delete from rental;")).Context);
+    }
+
+    [Fact]
+    public void The_commit_note_follows_the_connections_commit_mode()
+    {
+        var risks = WriteGuard.Describe("delete from rental;");
+        Assert.Equal("It stays uncommitted until you commit.",
+            WriteConfirmation.ForBatch(Conn() with { ManualCommit = true }, risks).CommitNote);
+        Assert.Equal("It is committed as soon as it runs.", WriteConfirmation.ForBatch(Conn(), risks).CommitNote);
+        Assert.Null(WriteConfirmation.ForEdits(Conn(), []).CommitNote);   // a save says "one transaction" already
+    }
+
+    [Fact]
+    public void The_run_button_names_where_the_write_lands()
+    {
+        var risks = WriteGuard.Describe("delete from rental;");
+        Assert.Equal("Run on production", WriteConfirmation.ForBatch(Conn(env: "production"), risks).ConfirmLabel);
+        Assert.Equal("Run on prod-eu", WriteConfirmation.ForBatch(Conn(env: ""), risks).ConfirmLabel);
+    }
+
     [Fact]
     public void Batch_lists_every_statement_and_marks_only_the_writes()
     {

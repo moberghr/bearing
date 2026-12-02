@@ -50,6 +50,15 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
     }
 
     private readonly object _gate = new();
+    // Connections whose latest attempt failed (LastConnectFailed). Cleared by a success, a deliberate
+    // disconnect or edit (EvictConnectionAsync), never by time.
+    private readonly HashSet<Guid> _failed = new();
+
+    /// <inheritdoc />
+    public bool LastConnectFailed(Guid connectionId)
+    {
+        lock (_gate) return _failed.Contains(connectionId);
+    }
     // Every map here is keyed by (connection, database) — see SessionKey. A pool belongs to one database, so
     // an id-only key made switching database on a tab count as "settings changed" and tore the pool down (#54).
     private readonly Dictionary<SessionKey, ConnectionSession> _live = new();
@@ -141,6 +150,10 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             return task;
         }
     }
+
+    /// <inheritdoc />
+    public Task<ConnectionSession> ConnectForUserAsync(ConnectionInfo info, CancellationToken ct)
+        => AuthRetry.OnceAsync(_credentials(), _providers, info, () => GetOrConnectAsync(info, ct), null, ct);
 
     public async Task<SessionLease> AcquireAsync(ConnectionInfo info, CancellationToken ct)
     {
@@ -281,6 +294,10 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             // is any transaction opened on it (TunnelLost rolls back every transaction under the key).
             if (await EvictAsync(key, only: session))
             {
+                // A dropped tunnel is a failure the user did not ask for: mark it, so the tab says so.
+                bool marked;
+                lock (_gate) marked = !_links.Contains(key.ConnectionId) && _failed.Add(key.ConnectionId);
+                if (marked) RaiseLinkChanged(key.ConnectionId);
                 TunnelLost?.Invoke(key);
             }
         }
@@ -313,12 +330,15 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             }
         }
         if (session is not null && disposeNow) await SafeDisposeAsync(session);
-        if (session is not null) RaiseLiveChanged(key); // left the live map
         // Both callers of this overload are abandoning an attempt — a cancelled connect, or the evict before
         // a credential retry — so once the last pool is gone there is nothing left standing behind the claim
         // that we are linked to the server. The idle sweep does NOT come through here, which is exactly what
         // lets a swept connection stay linked (see SweepIdleAsync).
-        if (UnlinkIfNothingLive(key.ConnectionId)) RaiseLinkChanged(key.ConnectionId);
+        // Unlinked before either event fires, so a LiveChanged handler reading IsLinked sees the state it
+        // announces, not the link it is about to lose (CI run 46253421245).
+        var unlinked = UnlinkIfNothingLive(key.ConnectionId);
+        if (session is not null) RaiseLiveChanged(key); // left the live map
+        if (unlinked) RaiseLinkChanged(key.ConnectionId);
         return session is not null;
     }
 
@@ -334,6 +354,8 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             // sweep there can be a link with no pools left to evict — dropping it only as a side effect of
             // removing the last session would leave Disconnect doing nothing at all in that state.
             wasLinked = _links.Remove(connectionId);
+            // A deliberate disconnect (or an edit, which goes through here) acknowledges a failure too.
+            if (_failed.Remove(connectionId)) wasLinked = true;
         }
         foreach (var key in keys) await EvictAsync(key);
         if (wasLinked) RaiseLinkChanged(connectionId);
@@ -499,6 +521,10 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
                 throw new ConnectionFailedException(Describe(info, "connection test failed"));
             }
 
+            // The login worked: a password typed at the prompt for a stored-password connection goes to the
+            // keychain now, and not before — a mistyped one never reaches it. Never throws.
+            if (_credentials() is { } resolver) await resolver.SaveIfWorkedAsync(info, credential);
+
             var session = new ConnectionSession(
                 info, factory, provider.CreateQueryExecutor(factory), provider.CreateMetadataReader(factory),
                 provider.CreateServerActivity(factory), credential.ExpiresAt,
@@ -516,6 +542,8 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
                 // databases establishes it: authenticating against `app` proves we can reach the server just
                 // as well as authenticating against `reporting` would.
                 newLink = !disposedDuringConnect && _links.Add(info.Id);
+                // A success clears a recorded failure; say so even when the link itself was already up.
+                if (!disposedDuringConnect && _failed.Remove(info.Id)) newLink = true;
             }
             if (disposedDuringConnect)
             {
@@ -529,12 +557,19 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             tunnel?.WhenLost(() => _ = EvictLostTunnelAsync(key, session));
             return session;
         }
-        catch
+        catch (Exception ex)
         {
             // The handshake failed. Only unlink if no other database on this connection is still pooled:
             // a bad database name (dropped, or no CONNECT grant) must not report the *server* as down when
             // we are demonstrably still talking to it on another one.
-            if (UnlinkIfNothingLive(info.Id)) RaiseLinkChanged(info.Id);
+            var unlinked = UnlinkIfNothingLive(info.Id);
+            // Recorded as a failure only when it is one: not a cancel, not a dismissed prompt, and not while
+            // another database on this server is still talking to us.
+            var failed = false;
+            if (ex is not OperationCanceledException && !ct.IsCancellationRequested
+                && ex is not ConnectionFailedException { Declined: true })
+                lock (_gate) failed = !_links.Contains(info.Id) && _failed.Add(info.Id);
+            if (unlinked || failed) RaiseLinkChanged(info.Id);
             throw;
         }
         finally

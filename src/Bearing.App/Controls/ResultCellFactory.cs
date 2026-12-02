@@ -101,8 +101,10 @@ public sealed class ResultCellFactory
     private static List<(string Text, string Color)> Badges(ResultSetViewModel result, int index)
     {
         var badges = new List<(string, string)>(2);
-        if (result.PrimaryKeyColumns.Contains(index)) badges.Add(("PK", "Accent.Brand"));
-        if (result.ForeignKeyColumns.Contains(index)) badges.Add(("FK", "Syntax.Keyword"));
+        // Key badges are muted (docs/redesign SPEC §3.7): structure, not something to look at first. The FK cell's
+        // own ↗ glyph is still the colourful affordance.
+        if (result.PrimaryKeyColumns.Contains(index)) badges.Add(("PK", "Text.Muted"));
+        if (result.ForeignKeyColumns.Contains(index)) badges.Add(("FK", "Text.Muted"));
         var column = result.Columns[index];
         var type = column.DataTypeName;
         if (ColumnKinds.IsDocument(type)) badges.Add((type.ToLowerInvariant(), "Syntax.Table"));

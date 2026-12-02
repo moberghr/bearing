@@ -1,0 +1,154 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:Bearing.App.Controls"
+             xmlns:vm="using:Bearing.App.ViewModels"
+             x:Class="Bearing.App.Controls.ConnectionBar"
+             x:DataType="vm:ShellViewModel">
+  <!-- The active tab's context (docs/redesign SPEC §3.5): which connection and database it runs against, Run,
+       the open transaction and the commit mode. It replaces the window-wide toolbar, which showed the same
+       per-tab values without saying they were per tab. Surface: the plain editor colour, no environment wash
+       (owner, 2026-11-26, DECISIONS #11) — the tab above and the rail beside the editor carry it. -->
+  <UserControl.Styles>
+    <!-- Outlined, quiet controls on the bar. -->
+    <Style Selector="Button.bar">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Border.Control}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Foreground" Value="{DynamicResource Text.Primary}"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.bar:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Bg.Hover}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Border.Control}"/>
+    </Style>
+    <Style Selector="Button.icon">
+      <Setter Property="Width" Value="28"/>
+      <Setter Property="Height" Value="24"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    </Style>
+  </UserControl.Styles>
+
+  <Border Background="{DynamicResource Bg.Editor}" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1">
+    <Border Padding="8,4" MinHeight="34">
+      <!-- A grid rather than a dock, so the picker is what gives way on a narrow window: its column is a
+           star capped at the spec's ~250px, and its text ellipsizes, instead of holding a fixed minimum the
+           workspace column may not have. Columns: picker · run timer · spacer · transaction · commit mode.
+           Run itself lives in the editor's action rail (#130), not here (DECISIONS #8). -->
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="4*" MaxWidth="260"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- 1. Connection › database. One control for both because they are one question — "where does
+             this tab run?" — and a flyout holds the switches and Disconnect/Reconnect. Built on click, not
+             bound, because the list depends on the tab and the server (see ConnectionBar.cs). -->
+        <Button x:Name="ConnectionPicker" Classes="bar" Grid.Column="0" HorizontalAlignment="Stretch"
+                Height="28" CornerRadius="8" Padding="10,0" HorizontalContentAlignment="Stretch"
+                Click="OnPickerClick"
+                ToolTip.Tip="{Binding Connections.PickerTip}"
+                AutomationProperties.Name="{Binding Connections.PickerAccessibleName}">
+          <!-- Name and database both ellipsize: the name gets up to 60% so a long one can't hide the database. -->
+          <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
+            <!-- The one state mark (§9.3a, DECISIONS #6): the existing beacon, not a new dot. -->
+            <controls:ConnectionBeacon Grid.Column="0" Width="12" Height="12" Margin="0,0,8,0"
+                                       VerticalAlignment="Center"
+                                       State="{Binding Connections.State}"
+                                       IsVisible="{Binding Connections.SelectedTabConnection, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+            <TextBlock Grid.Column="1" VerticalAlignment="Center" FontWeight="Medium" FontSize="13"
+                       TextTrimming="CharacterEllipsis" MaxWidth="180"
+                       Text="{Binding Connections.SelectedTabConnection.Name, FallbackValue='Choose a connection', TargetNullValue='Choose a connection'}"/>
+            <TextBlock Grid.Column="2" Text="›" Margin="7,0" VerticalAlignment="Center"
+                       Foreground="{DynamicResource Text.Faint}"
+                       IsVisible="{Binding Connections.SelectedTabDatabase, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+            <TextBlock Grid.Column="3" VerticalAlignment="Center" FontSize="13" TextTrimming="CharacterEllipsis"
+                       Foreground="{DynamicResource Text.Code}"
+                       Text="{Binding Connections.SelectedTabDatabase}"/>
+            <Path Grid.Column="4" Data="M1,1 L5,5 L9,1" Stroke="{DynamicResource Text.Dim}" StrokeThickness="1.4"
+                  StrokeLineCap="Round" StrokeJoin="Round" Margin="8,0,0,0" VerticalAlignment="Center"/>
+          </Grid>
+        </Button>
+
+        <!-- Live run timer, moved here from the status bar: ticks while this tab's statement runs. -->
+        <TextBlock Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" FontSize="12.5"
+                   Text="{Binding Execution.ElapsedText}" IsVisible="{Binding Execution.IsBusy}"
+                   Foreground="{DynamicResource Ok.Green}"/>
+
+        <!-- 5. Commit mode, right-most. Per connection (DECISIONS #2): the choice is a session override for
+             every tab on this connection, marked with a dot when it differs from what is saved. -->
+        <Button x:Name="CommitModeButton" Classes="bar" Grid.Column="4" Height="24" MinWidth="70"
+                Padding="9,0" Margin="8,0,0,0"
+                IsVisible="{Binding Execution.CommitModeVisible}"
+                Classes.manual="{Binding Execution.IsManualCommit}"
+                Classes.overridden="{Binding Execution.CommitModeIsOverridden}"
+                ToolTip.Tip="{Binding Execution.CommitModeTip}"
+                AutomationProperties.Name="{Binding Execution.CommitModeLabel, StringFormat='Commit mode: {0}'}">
+          <StackPanel Orientation="Horizontal" Spacing="7">
+            <TextBlock VerticalAlignment="Center" FontSize="13" FontWeight="Medium"
+                       Text="{Binding Execution.CommitModeLabel}"/>
+            <Path Data="M1,1 L4.5,4.5 L8,1" Stroke="{DynamicResource Text.Dim}" StrokeThickness="1.3"
+                  StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+
+        <!-- 4. The open transaction (#131): only while this tab holds one. Commit carries the statement count;
+             Commit disables itself when a statement failed, Rollback never does — it is the way out. -->
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                    IsVisible="{Binding Execution.HasOpenTransaction}">
+          <!-- Uncommitted-transaction chip (#131), moved here from the status bar with the redesign. A standing
+               condition with its own border, quiet while worked in and amber once idle past the warning or
+               aborted (§1.10) — beside the controls, never on a state mark. -->
+          <Border x:Name="TransactionChip" CornerRadius="4" Padding="6,1" VerticalAlignment="Center"
+                  BorderThickness="1" Classes.stale="{Binding Execution.TransactionIsStale}"
+                  ToolTip.Tip="{Binding Execution.TransactionTip}">
+            <Border.Styles>
+              <Style Selector="Border">
+                <Setter Property="BorderBrush" Value="{DynamicResource Border.Control}"/>
+              </Style>
+              <Style Selector="Border.stale">
+                <Setter Property="BorderBrush" Value="{DynamicResource Warn.Amber}"/>
+              </Style>
+            </Border.Styles>
+            <TextBlock x:Name="TransactionChipText" Text="{Binding Execution.TransactionText}"
+                       FontSize="{DynamicResource Font.Small}" Foreground="{DynamicResource Text.Dim}"/>
+          </Border>
+          <Button x:Name="RollbackButton" Classes="bar icon" Click="OnRollbackClick"
+                  IsEnabled="{Binding Execution.CanRollback}"
+                  ToolTip.Tip="{Binding Execution.TransactionTip}"
+                  AutomationProperties.Name="{Binding Execution.RollbackAccessibleName}">
+            <!-- Neutral, as in the mockup: the count badge and the chip carry the urgency, not the glyphs. -->
+            <Path Data="{StaticResource Icon.Rollback}" Stroke="{DynamicResource Text.Code}" StrokeThickness="1.6"
+                  StrokeLineCap="Round" StrokeJoin="Round" Stretch="Uniform" Width="13" Height="13"/>
+          </Button>
+          <Panel>
+            <Button x:Name="CommitButton" Classes="bar icon" Click="OnCommitClick"
+                    IsEnabled="{Binding Execution.CanCommit}"
+                    ToolTip.Tip="{Binding Execution.TransactionTip}"
+                    AutomationProperties.Name="{Binding Execution.CommitAccessibleName}">
+              <Path Data="{StaticResource Icon.Commit}" Stroke="{DynamicResource Text.Code}" StrokeThickness="1.8"
+                    StrokeLineCap="Round" StrokeJoin="Round" Stretch="Uniform" Width="13" Height="13"/>
+            </Button>
+            <!-- Count badge, top-right, ringed in the bar colour so it reads as sitting on the button. -->
+            <Border x:Name="CommitBadge" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-6,-6,0"
+                    MinWidth="15" Height="15" CornerRadius="7.5" Padding="3,0" IsHitTestVisible="False"
+                    Background="{DynamicResource Badge.Danger.Bg}" BorderBrush="{DynamicResource Bg.Editor}"
+                    BorderThickness="1">
+              <TextBlock Text="{Binding Execution.TransactionBadge}" FontSize="10" FontWeight="Bold"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                         Foreground="{DynamicResource Badge.Danger.Text}"/>
+            </Border>
+          </Panel>
+          <Border Width="1" Height="18" Margin="4,0,0,0" Background="{DynamicResource Border.Control}"/>
+        </StackPanel>
+
+      </Grid>
+    </Border>
+  </Border>
+</UserControl>

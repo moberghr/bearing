@@ -23,7 +23,10 @@ namespace Bearing.App.Controls;
 /// <list type="bullet">
 ///   <item><b>Connected</b> — filled core (r 3.4) inside a closed ring (r 8).</item>
 ///   <item><b>Connecting</b> — same filled core, ring dashed and pulsing 1 → .3 → 1 over a second.</item>
-///   <item><b>Disconnected</b> — hollow core struck through by one diagonal, <i>no ring at all</i>.</item>
+///   <item><b>Failed</b> — hollow core struck through by one diagonal, <i>no ring at all</i>, red.</item>
+///   <item><b>Disconnected</b> — the hollow core alone, in the neutral <c>Status.Idle</c>: not open, and
+///   nothing wrong. Before the Failed state existed this was the red struck mark, which made every connection
+///   nobody had opened yet look broken.</item>
 /// </list>
 ///
 /// <para>Colour comes from the <c>Status.*</c> tokens and never from the connection's environment hue: the
@@ -130,16 +133,18 @@ public sealed class ConnectionBeacon : Viewbox
     {
         var connected = State == ConnectionState.Connected;
         var connecting = State == ConnectionState.Connecting;
+        var failed = State == ConnectionState.Failed;
         var live = connected || connecting;
 
         _filledCore.IsVisible = live;
         _hollowCore.IsVisible = !live;
-        _ring.IsVisible = live;              // the ring is the whole difference: gone when disconnected
-        _strike.IsVisible = !live;
+        _ring.IsVisible = live;              // the ring is the whole difference: gone when not open
+        _strike.IsVisible = failed;          // the strike says "wrong"; a merely closed connection has none
 
         var brush = Tokens.Res(connected ? "Status.Connected"
             : connecting ? "Status.Connecting"
-            : "Status.Disconnected");
+            : failed ? "Status.Disconnected"
+            : "Status.Idle");
 
         _filledCore.Fill = brush;
         _hollowCore.Stroke = brush;

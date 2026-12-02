@@ -21,16 +21,30 @@ files does not count as extraction.
 - Tokens in `Themes/Tokens.axaml`; dark Kanagawa in `App.axaml`; accent via `App.SetConnectionAccent(hex)`.
 
 ## §9.3a — Connection state = the beacon, on its own palette
-- **Environment** palette (rose/gold/mint) owns **surfaces only**. **State** palette (`Status.*`) owns
-  **icon strokes and label text only**, never fills; the env hue never colours a beacon.
+- **Environment** palette owns **surfaces** — tabs (active filled, fading lighter toward the top; inactive 18%), the editor action
+  rail (18%, from the active tab) and sidebar row tints; the connection bar has none — plus two lines in the colour
+  itself: the active tab's 2px outline and the editor pane's 2px top edge (`FrameEdge`, unbroken: the solid tab
+  stands on it), and two **derived** text uses: the active tab's title (white or ink by contrast, `OnFill`) and the
+  status bar's environment name. All of it comes from `Theming/EnvironmentPalette` via `EnvironmentBrushConverter` — never the
+  raw user hex on text, never on a state mark. **State** palette (`Status.*`) owns **icon strokes and label text
+  only**, never fills; the env hue never colours a beacon.
 - `Controls/ConnectionBeacon` is the one state mark (silhouette carries state). Don't draw a new glyph;
-  don't go below 12px. Its `State` is a tri-state `ConnectionState`, not a bool.
-- Toolbar toggle is `Icon.Power`, one glyph in all states.
+  don't go below 12px. Its `State` is a four-state `ConnectionState`, not a bool: **Connected** (ring + core),
+  **Connecting** (dashed ring), **Disconnected** (hollow core, `Status.Idle` — never opened, closed on purpose,
+  cancelled), **Failed** (hollow core struck through, red). Only Failed is a problem: a tab shows its beacon
+  in that state alone (`EditorTabViewModel.HasConnectionProblem`).
+- No power toggle any more: Connect / Cancel connecting / Disconnect / Reconnect is the last item of the
+  connection bar picker's menu (`ToggleConnectionCommand`, label `ToggleTip`).
 - Avalonia `StrokeDashArray` is in units of `StrokeThickness`.
 
 ## §9.4 — Server link vs per-database pool
 - Pools are per (connection, database); "connected" is per connection. Every user-visible connected
-  indicator reads `ConnectionSessionManager.IsLinked(Guid)`, never `TryGet`/`IsAnyLive`.
+  indicator reads `ConnectionSessionManager.IsLinked(Guid)`, never `TryGet`/`IsAnyLive`; "failed" reads
+  `LastConnectFailed(Guid)`. Both meet in one derivation, `ConnectionsViewModel.ServerState`.
+- `LastConnectFailed`: set when an attempt throws with nothing else live on the server, or an SSH tunnel drops.
+  **Not** set by a cancel or a dismissed password prompt (`ConnectionFailedException.Declined` — typed, never
+  read from the message). Cleared by a success and by `EvictConnectionAsync` (disconnect, edit). Changes raise
+  `LinkChanged`.
 - Link set by a successful `BuildAsync` on any database. Cleared by `EvictConnectionAsync`, last-session
   `EvictAsync` (including a lost SSH tunnel's), failed connect with nothing live, credential near expiry,
   `CloseAllAsync`. **Not** by the idle sweep.
@@ -153,12 +167,15 @@ Tests must start from a non-zero horizontal offset.
   `SchemaRevealResult`. Match schema + name, never `Title`.
 
 ## §9.12 — Tab strip
-- `▾ N` dropdown (`TabOverflowMenu`, the button's `Flyout`), always visible; count shown only when tabs are
-  hidden. Fill it from `PointerPressed` (tunnel) and `Refresh()` — never from `Opening`. `TabStripOverflow`
-  is built after `_dispatcher`. `Toggle` refreshes posted. Test realized `MenuItem`s, not `IsOpen`.
+- Tab-list dropdown (`TabOverflowMenu`, the button's `Flyout`), always visible: a **drawn** caret (a `▾`
+  glyph clipped) plus the hidden count as text, shown only when tabs are hidden (`TabOverflow.Chevron` returns
+  the count, null for none). Its height is bound to the + button's — a path alone collapses it. Fill it from
+  `PointerPressed` (tunnel) and `Refresh()` — never from `Opening`. `TabStripOverflow` is built after
+  `_dispatcher`. `Toggle` refreshes posted. Test realized `MenuItem`s, not `IsOpen`.
 - Ctrl+E picker, and `tab.expandStrip` (scrollbar `Disabled` → `WrapPanel` wraps; per-row `MaxHeight`).
-- Keep the #65 layout-loop safeguards: width reserved from the count, fixed 40px button, `Sync` writes only
-  on change.
+- Keep the #65 layout-loop safeguards: the button always visible at a fixed 40px (so a count never re-flows
+  the strip), `Sync` writes only on change. **No width reserved** from the count — the docked button is already
+  outside the viewport, and reserving it again counted a visible tab as hidden.
 - Drag reorder (`TabDragReorder`): pointer capture, not `DoDragDropAsync`; move on release only; label is
   the handle; hit-test row then X (`TabReorder.Hit`); release beyond `DropTolerance` moves nothing; Escape
   aborts; edge auto-scroll is a timer. Slot → index via `TabReorder.TargetIndex`.
@@ -242,3 +259,19 @@ objects, not sub-groups.
 - NULL matches no column filter (`!=` included). Docs (json/jsonb/xml) filter but don't sort. Changing filter
   or sort clears this result's selection (deliberately not kept) and restyles every cell. §5 "→ SQL"
   push-to-server is not built yet.
+
+## §9.17 — Window chrome after the redesign (docs/redesign, DECISIONS.md)
+No toolbar row. Per-tab context lives in `Controls/ConnectionBar` (picker · run timer · transaction chip,
+Roll back, Commit + badge · commit-mode dropdown); Run / Explain / Format in `Controls/EditorActionRail` (#130),
+left of the editor and outside AvaloniaEdit. Run exists **only** there. Bar, rail and editor share row 0 of
+`WorkspaceGrid` (rail runs up beside the bar to the tab strip, `EditorPaneEdge` on top); keep the results rows'
+indices — `ResultsPaneController` sets them by number. The project picker tops the sidebar
+(`Controls/ProjectPicker`); the status bar is `Env | conn › db | safety note | status message`.
+- Rail and window menus invoke **registered commands** through the registry the window hands in (§9.2); their
+  tooltips/gestures come from the live keymap, synced after the resolvers are set (`WireChrome`).
+- Menus whose items depend on state are built on click and shown with `ShowAt` (§9.12's rule); fixed ones are
+  the button's `Flyout`, so tests can reach the items.
+- The status bar's safety note reads the connection's **settings** (read-only / confirm writes), never its
+  environment name (§1.1).
+- `LineIcon` sets no stroke: any new button class hosting one needs a `Button.<class> Path` stroke style, or
+  the icon draws invisibly (`SidebarHeaderTests` pins the connections header).

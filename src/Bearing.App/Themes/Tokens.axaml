@@ -27,7 +27,7 @@
   <SolidColorBrush x:Key="Bg.Hover"       Color="#222831"/>  <!-- ink-600: rail/menu row hover, quick-stats bar -->
 
   <SolidColorBrush x:Key="Bg.Warn"       Color="#2F2B22"/>  <!-- amber advisory block fill (keychain / TLS notes) -->
-  <SolidColorBrush x:Key="Select.Text"    Color="#662B4455"/>  <!-- translucent editor selection, glyphs read through it -->
+  <SolidColorBrush x:Key="Select.Text"    Color="#993F6E96"/>  <!-- translucent editor selection, glyphs read through it; brighter steel at 60% (owner: more contrast, 2026-11-26) -->
 
   <!-- Results grid body (design §Results grid) -->
   <SolidColorBrush x:Key="Grid.Line"      Color="#232A33"/>  <!-- 1px in-grid row + column dividers -->
@@ -56,6 +56,15 @@
   <SolidColorBrush x:Key="Ok.Green"       Color="#98BB6C"/>  <!-- run, success, save, timings -->
   <SolidColorBrush x:Key="Warn.Amber"     Color="#E3B457"/>  <!-- gold: folder glyph, warnings -->
   <SolidColorBrush x:Key="Error.Red"      Color="#D2555A"/>  <!-- errors, delete/discard -->
+  <!-- Count badge on the connection bar's Commit (docs/redesign SPEC §3.5): a dark red pill, light text. -->
+  <SolidColorBrush x:Key="Badge.Danger.Bg"   Color="#5A2A28"/>
+  <SolidColorBrush x:Key="Badge.Danger.Text" Color="#F2B8B3"/>
+  <!-- The write confirmation's proceed button on a guarded connection (SPEC §3.9). -->
+  <SolidColorBrush x:Key="Button.Danger"     Color="#C9433B"/>
+
+  <!-- The environment colour a tab, the pane line and the rail use when a connection has none: the same
+       wash / fill / line as a tagged one, in a neutral mid-grey (owner, 2026-11-27, option B). -->
+  <SolidColorBrush x:Key="Env.Neutral"    Color="#5A6470"/>
 
   <!-- Schema-tree glyph hues that are not one of the semantic tokens above (SchemaNodes.IconColorKey). -->
   <SolidColorBrush x:Key="Tree.Folder"    Color="#E6C384"/>  <!-- connection folder -->
@@ -81,7 +90,9 @@
        Silhouette, not hue, is what actually carries the state — see Controls/ConnectionBeacon. -->
   <SolidColorBrush x:Key="Status.Connected"    Color="#4FC17E"/>
   <SolidColorBrush x:Key="Status.Connecting"   Color="#8FB8E8"/>
-  <SolidColorBrush x:Key="Status.Disconnected" Color="#E0483C"/>
+  <SolidColorBrush x:Key="Status.Disconnected" Color="#E0483C"/>  <!-- the Failed state -->
+  <!-- Not open, nothing wrong (ConnectionState.Disconnected): neutral, so "never opened" is not red. -->
+  <SolidColorBrush x:Key="Status.Idle"         Color="#6B747E"/>
 
   <!-- Geometry (design §Geometry) — unchanged: the Bearing handoff specifies the same metrics. -->
   <x:Double x:Key="Radius.Control">7</x:Double>

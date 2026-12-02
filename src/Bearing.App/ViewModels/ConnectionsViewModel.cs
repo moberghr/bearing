@@ -51,6 +51,8 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         _ctx.Sessions.LiveChanged += OnSessionLiveChanged;
         _ctx.Sessions.LinkChanged += OnServerLinkChanged;
         _ctx.Sessions.TunnelLost += key => Dispatcher.UIThread.Post(() => _ = OnTunnelLostAsync(key));
+        // A mode override (the bar's dropdown, transaction.toggleMode) changes every tab on that connection.
+        _ctx.CommitModes.Changed += RefreshTabCommitModes;
 
         // The tree's shape is a stored preference (#132), so it survives a restart and reaches the panel from
         // either end: this toggle, or the same setting in the settings window.
@@ -67,6 +69,9 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         // Every tunnel is held to the pin saved now, not the copy its caller holds (explorer nodes keep the
         // record they were built from). Called off the UI thread: ToArray copies without an enumerator, so a
         // save landing meanwhile can't throw here.
+        // A password typed at the prompt is saved to the keychain once a connect with it worked (or isn't, and
+        // that is said once) — reported here because the connect that learnt it runs off the UI thread.
+        _ctx.Credentials.PasswordSaveNotice = (_, text) => Dispatcher.UIThread.Post(() => _ctx.SetStatus(text));
         _ctx.Credentials.Ssh.SavedTunnel = id => _ctx.Project?.Manifest.Connections.ToArray().FirstOrDefault(c => c.Id == id)?.SshTunnel;
     }
 
@@ -174,6 +179,21 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     private void ToggleSchemaTreeMode()
         => SchemaTreeMode = SchemaTreeMode == SchemaTreeMode.Full ? SchemaTreeMode.Simple : SchemaTreeMode.Full;
 
+    /// <summary>The View menu's two radio items: pick a shape outright (a toggle would flip the checked one).</summary>
+    [RelayCommand]
+    private void SetSchemaTreeMode(SchemaTreeMode mode) => SchemaTreeMode = mode;
+
+    /// <summary>
+    /// Whether the connection filter box is showing (docs/redesign SPEC §3.3: filter on demand). Closing it
+    /// clears the filter — a filter you can no longer see must not keep hiding connections.
+    /// </summary>
+    [ObservableProperty] private bool _isConnectionFilterOpen;
+
+    partial void OnIsConnectionFilterOpenChanged(bool value)
+    {
+        if (!value) ConnectionFilter = "";
+    }
+
     partial void OnSchemaTreeModeChanged(SchemaTreeMode value)
     {
         // Write through only when this is news to the store: the setter also runs when the settings window
@@ -202,7 +222,20 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     /// and the toolbar dot actually turn on, and it is why a query-driven connect lights the toolbar without
     /// the user touching the toggle, while an idle sweep no longer darkens it. Fires possibly off-thread.</summary>
     private void OnServerLinkChanged(Guid connectionId)
-        => Dispatcher.UIThread.Post(() => RefreshIndicators(connectionId));
+        => Dispatcher.UIThread.Post(() =>
+        {
+            RefreshIndicators(connectionId);
+            OnServerLinked(connectionId);
+        });
+
+    /// <summary>The selected tab's server gained (or lost) its link: re-read the database list, which is only
+    /// read from a linked server (<see cref="RefreshTabDatabasesAsync"/>) and so was left at the tab's own
+    /// database until now. Here rather than on <c>LiveChanged</c>, which also fires for every further pool.</summary>
+    internal void OnServerLinked(Guid connectionId)
+    {
+        if (Selected is { } tab && tab.ConnectionId == connectionId)
+            CrashReporter.Observe(RefreshTabDatabasesAsync(tab), "connections.refresh-databases");
+    }
 
     /// <summary>
     /// The SSH session under a pool ended and the pool was evicted (§1.12). A transaction held on it went with
@@ -252,7 +285,15 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     private void RefreshTabConnectionState(EditorTabViewModel tab)
         => tab.ConnectionState = ReferenceEquals(tab, Selected) && State == ConnectionState.Connecting
             ? ConnectionState.Connecting
-            : IsTabServerLinked(tab) ? ConnectionState.Connected : ConnectionState.Disconnected;
+            : ServerState(tab.ConnectionId);
+
+    /// <summary>Connected when linked, Failed when the latest attempt failed, otherwise Disconnected. The one
+    /// derivation every indicator uses, so the tab, the bar's beacon and the tree row agree.</summary>
+    private ConnectionState ServerState(Guid? connectionId)
+        => connectionId is not { } id ? ConnectionState.Disconnected
+            : _ctx.Sessions.IsLinked(id) ? ConnectionState.Connected
+            : _ctx.Sessions.LastConnectFailed(id) ? ConnectionState.Failed
+            : ConnectionState.Disconnected;
 
     /// <summary>Push "is this server linked" onto every schema-tree server row. Same question as the per-tab
     /// beacon now, and deliberately so — the node <i>is</i> the server, the databases are its children, and
@@ -262,9 +303,7 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     private void RefreshServerNodeState()
     {
         foreach (var node in _nodes.Values)
-            node.ConnectionState = _ctx.Sessions.IsLinked(node.Connection.Id)
-                ? ConnectionState.Connected
-                : ConnectionState.Disconnected;
+            node.ConnectionState = ServerState(node.Connection.Id);
     }
 
     /// <summary>True when this tab's <i>server</i> is linked — not when the pool for the database it happens
@@ -420,11 +459,11 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     /// <summary>Environment hex of the selected tab's connection (null = untagged/none). Drives the accent.</summary>
     public string? ActiveConnectionColor => Selected?.ConnectionColor;
 
-    // ---- connection status (toolbar / status-bar indicator) -----------------------------------
+    // ---- connection status (the connection bar's beacon) ----------------------------------------
 
-    /// <summary>Server-link state of the selected tab's connection. Drives the toolbar and status-bar beacon,
-    /// its label, and the colour of the power toggle beside it — all on the Status.* palette, never the
-    /// connection's environment hue (see ConnectionStatusView).</summary>
+    /// <summary>Server-link state of the selected tab's connection. Drives the connection bar's beacon and the
+    /// picker's tooltip and Connect/Disconnect item — on the Status.* palette, never the connection's
+    /// environment hue (§9.3a).</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(StatusLabel))]
     [NotifyPropertyChangedFor(nameof(StatusTip))]
@@ -437,6 +476,7 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     {
         ConnectionState.Connected => "Connected",
         ConnectionState.Connecting => "Connecting…",
+        ConnectionState.Failed => "Connection failed",
         _ => "Disconnected",
     };
 
@@ -482,12 +522,55 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     // between the linked and broken chain glyphs, and the power toggle that replaced them is one mark in
     // every state.
     public bool IsConnecting => State == ConnectionState.Connecting;
-    public bool IsDisconnected => State == ConnectionState.Disconnected;
+    public bool IsDisconnected => State is ConnectionState.Disconnected or ConnectionState.Failed;
+
+    /// <summary>The connection bar picker's tooltip: state and safety settings (<see cref="StatusTip"/>), then
+    /// what the control does.</summary>
+    public string PickerTip => SelectedTabConnection is null
+        ? "Choose a connection for this tab"
+        : $"{StatusTip} · switch connection or database, disconnect";
+
+    /// <summary>The picker's accessible name: "Connection: prod - main, database: pagila. Connected".</summary>
+    public string PickerAccessibleName => SelectedTabConnection is { } c
+        ? $"Connection: {c.Name}, database: {SelectedTabDatabase ?? c.Database}. {StatusLabel}"
+        : "Connection: none";
+
+    /// <summary>The status bar's environment name ("Production"), or null when the tab's connection is untagged
+    /// (docs/redesign SPEC §3.8).</summary>
+    public string? ActiveEnvironmentLabel => Selected?.EnvironmentLabel;
+
+    /// <summary>
+    /// The status bar's safety note for the selected tab's connection — derived from its settings, never from
+    /// the environment's name: read-only refuses writes (§1.9), confirmation asks (§1.2). Null when neither is
+    /// on. SPEC §3.8 shows "Writes ask before running" on production; this says the same wherever it is true.
+    /// </summary>
+    public string? SafetyNote => (Selected is { } tab ? _ctx.EffectiveConnection(tab) : null) switch
+    {
+        null => null,
+        var info when SessionPolicy.IsReadOnly(info) => "Read-only · writes are refused",
+        { RequireWriteConfirmation: true } => "Writes ask before running",
+        _ => null,
+    };
+
+    /// <summary>The picker's and the status bar's strings derive from properties raised all over this class;
+    /// raising them here keeps every one of those call sites unaware of either.</summary>
+    protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.PropertyName is nameof(StatusTip) or nameof(StatusLabel) or nameof(SelectedTabConnection) or nameof(SelectedTabDatabase))
+        {
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(PickerTip)));
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(PickerAccessibleName)));
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(ActiveEnvironmentLabel)));
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(SafetyNote)));
+        }
+    }
 
     public string ToggleTip => State switch
     {
         ConnectionState.Connected => "Disconnect from server",
         ConnectionState.Connecting => "Cancel connecting",
+        ConnectionState.Failed => "Reconnect",
         _ => "Connect to server",
     };
 
@@ -507,9 +590,9 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     /// <summary>Set <see cref="State"/> from whether the tab's <i>server</i> is linked right now (called on
     /// tab/connection/database changes, before a fresh connect flips it to Connecting).</summary>
     private void SyncStateFromLink(EditorTabViewModel? tab)
-        => State = tab is not null && IsTabServerLinked(tab)
-            ? ConnectionState.Connected
-            : ConnectionState.Disconnected;
+        => State = tab is null ? ConnectionState.Disconnected
+            : IsTabServerLinked(tab) ? ConnectionState.Connected
+            : ServerState(tab.ConnectionId);
 
     /// <summary>Toolbar chain toggle: Connect when disconnected, Cancel while connecting, Disconnect when
     /// connected. Connect reuses <see cref="ConnectAsync"/>; disconnect drops <i>every</i> database's session
@@ -525,6 +608,7 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         switch (State)
         {
             case ConnectionState.Disconnected:
+            case ConnectionState.Failed:
                 if (tab is not null) await ConnectAsync(tab, isExplicit: true);
                 break;
             case ConnectionState.Connecting:
@@ -606,7 +690,8 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         {
             Connections.Add(c);
             if (_nodes.TryGetValue(c.Id, out var node) && SameNetwork(node.Connection, c)) node.Adopt(c);
-            else _nodes[c.Id] = new ServerNodeViewModel(c, _ctx.Schema, () => SchemaTreeMode);
+            else _nodes[c.Id] = new ServerNodeViewModel(c, _ctx.Schema, () => SchemaTreeMode,
+                keepsSavedPassword: _ctx.Credentials.KeepsSavedPassword);
         }
 
         var root = ConnectionTree.Build(
@@ -668,8 +753,20 @@ public sealed partial class ConnectionsViewModel : ObservableObject
             : SessionPolicy.IsReadOnly(info) ? $"{info.Name} · read-only"
             : info.Name;
         tab.ConnectionColor = info?.EnvironmentColor;
+        tab.ConnectionName = info?.Name;
+        tab.ConnectionEnvironment = string.IsNullOrWhiteSpace(info?.Environment) ? null : info!.Environment!.Trim();
+        tab.IsManualCommit = info is not null && _ctx.CommitModes.IsManualCommit(info);
+        tab.IsConnectionReadOnly = info is not null && SessionPolicy.IsReadOnly(info);
         tab.DatabaseName ??= info?.Database; // default the active DB to the connection's own
         RefreshTabConnectionState(tab);
+    }
+
+    /// <summary>Re-read every tab's commit mode — overrides are per connection, so one change can move many.</summary>
+    private void RefreshTabCommitModes()
+    {
+        foreach (var tab in Tabs)
+            tab.IsManualCommit = tab.ConnectionId is { } id && _ctx.FindConnection(id) is { } info
+                                 && _ctx.CommitModes.IsManualCommit(info);
     }
 
     public void SetTabConnection(EditorTabViewModel tab, Guid? id)
@@ -758,7 +855,8 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     /// <summary>Load the server's database list into <see cref="TabDatabases"/> for the given tab. Awaited
     /// through <see cref="CrashReporter.Observe(Task, string)"/> at every call site (it is fire-and-forget,
     /// triggered by tab/connection changes), so a preamble fault is logged instead of escaping unobserved.
-    /// The offline fallback below is deliberate and stays swallowed.</summary>
+    /// The offline fallback below is deliberate and stays swallowed. An unlinked server is not asked: the list
+    /// stays at the tab's own database until the user connects.</summary>
     private async Task RefreshTabDatabasesAsync(EditorTabViewModel? tab)
     {
         TabDatabases.Clear();
@@ -772,6 +870,11 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         // so the ComboBox selects it now that the item exists.
         TabDatabases.Add(current);
         OnPropertyChanged(nameof(SelectedTabDatabase));
+        // Only from a server the user already connected to. The read below opens a connection of its own, so
+        // on an unlinked server it would resolve the credential — a password prompt for "Prompt each time" —
+        // and reach a server nobody asked for, on every tab selection (restoring tabs at launch included).
+        // OnServerLinked re-reads once the link is there.
+        if (!_ctx.Sessions.IsLinked(id)) return;
         try
         {
             var dbs = await _ctx.Schema.GetDatabasesAsync(info, CancellationToken.None);
@@ -835,8 +938,12 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         // taking this tab's statements, while the refusal that stops a typed COMMIT reaching it went away
         // with the setting. The transaction has to end with the mode (#131).
         var commitModeDropped = false;
+        // A different server, account or way of logging in: whatever password was verified (proven to log in on
+        // this machine) was proven against something else.
+        var loginChanged = false;
         if (idx >= 0)
         {
+            loginChanged = LoginChanged(list[idx], conn);
             conn = conn with { SshTunnel = SshTunnelForm.WithSavedPin(conn.SshTunnel, list[idx].SshTunnel, forgetHostKey) };
             networkChanged = !SameNetwork(list[idx], conn);
             poolChanged = !SamePool(list[idx], conn);
@@ -852,6 +959,12 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         // the toolbar pill did earlier in the session. Without this, unticking the box would appear to do
         // nothing (#131).
         _ctx.CommitModes.Clear(conn.Id);
+
+        // A password typed (or emptied) in the dialog has not logged in yet — it is stored without a test — so
+        // the connection is no longer "a saved password that worked": its next refusal asks again rather than
+        // showing the server's error with Re-enter password. Before the keychain write, so a write that fails
+        // still leaves the record honest.
+        if (password is not null || loginChanged) _ctx.Credentials.PasswordChanged(conn.Id);
 
         // Each secret on its own, and the project save after them whatever they did: a keychain that refuses or
         // fails the database password must not take the SSH secret typed beside it down too, nor the save.
@@ -885,6 +998,9 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         if (password is not null)
         {
             await PutAsync(conn.Id, password, "store the password");
+            // Again after the write: a connect that read the old password between the first call and the write
+            // could otherwise land, match it and record the new, untested one as verified.
+            _ctx.Credentials.PasswordChanged(conn.Id);
         }
         if (sshInMemoryOnly)
         {
@@ -931,6 +1047,18 @@ public sealed partial class ConnectionsViewModel : ObservableObject
                 ? $"Saved connection '{conn.Name}' — password not saved (no keyring); you'll be asked when connecting."
                 : $"Saved connection '{conn.Name}'."));
     }
+
+    /// <summary>Whether an edit changes what a saved password would be proven against: the engine, the server
+    /// (host and port), the account, the credential kind — or anything else that decides which server is
+    /// reached (<see cref="SameNetwork"/>: the SSH route, TLS, the options bag, the database). A rename, a colour
+    /// or a timeout does not.</summary>
+    internal static bool LoginChanged(ConnectionInfo before, ConnectionInfo after)
+        => !SameNetwork(before, after)
+           || !string.Equals(before.ProviderId, after.ProviderId, StringComparison.OrdinalIgnoreCase)
+           || !string.Equals(before.Host, after.Host, StringComparison.OrdinalIgnoreCase)
+           || before.Port != after.Port
+           || !string.Equals(before.User, after.User, StringComparison.Ordinal)
+           || before.CredentialKind != after.CredentialKind;
 
     /// <summary>Store a dialog-typed secret under <paramref name="secretId"/>; empty deletes it.</summary>
     private Task PutSecretAsync(Guid secretId, string secret)
@@ -1063,10 +1191,13 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         // that is the record that will be resolved: an update deliberately keeps the kind already here.
         var carried = landed
             .Select(c => (c, local: _ctx.Project.Manifest.Connections.FirstOrDefault(x => x.Id == c.LocalId)))
-            .Where(p => p.local is not null && p.local.CredentialKind == CredentialKind.StoredPassword)
+            .Where(p => p.local is not null && CredentialKindOptions.KeepsAStoredPassword(p.local.CredentialKind))
             .Select(p => (p.c.SourceId, p.c.LocalId))
             .ToList();
 
+        // A copied password has not logged in here: an id updated in place may have been verified with the
+        // password it held before, so the record no longer describes what the keychain holds.
+        foreach (var (_, localId) in carried) _ctx.Credentials.PasswordChanged(localId);
         var carry = await InstalledProfileImport.CopyPasswordsAsync(carried, target, profile, ct: ct);
 
         // Each clause is a different fact and they can all be true at once: some copied, some wrote over a
@@ -1140,6 +1271,54 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         return picked.Count == 0 ? null : ConnectionClipboard.Write(picked);
     }
 
+    // ---- export / move to project ------------------------------------------------------------------
+
+    /// <summary>What one export covers — a connection, a folder's subtree, or (neither) every connection —
+    /// or null when no project is open. See <see cref="ConnectionExportFile.Select"/>.</summary>
+    public ConnectionExportFile.Selection? ExportSelection(string? folder = null, Guid? connectionId = null)
+        => _ctx.Project is { } project ? ConnectionExportFile.Select(project.Manifest, folder, connectionId) : null;
+
+    /// <summary>Write an export file and say so. A write that fails is reported, never thrown (§5.2). The
+    /// file holds no password, SSH secret, id or exposure — the format cannot express one.</summary>
+    public async Task<bool> ExportConnectionsAsync(string path, ConnectionExportFile.Selection selection)
+    {
+        if (selection.Connections.Count == 0)
+        {
+            _ctx.SetStatus("Nothing to export — there are no connections there.");
+            return false;
+        }
+        try
+        {
+            await System.IO.File.WriteAllTextAsync(path, ConnectionExportFile.Write(selection, DateTimeOffset.Now));
+        }
+        catch (Exception ex)
+        {
+            _ctx.SetStatus($"Could not write {System.IO.Path.GetFileName(path)}: {SafeErrorText.Of(ex)}");
+            return false;
+        }
+        var count = selection.Connections.Count == 1
+            ? $"'{selection.Connections[0].Name}'"
+            : $"{selection.Connections.Count} connections";
+        _ctx.SetStatus($"Exported {count} to {System.IO.Path.GetFileName(path)} — without passwords.");
+        return true;
+    }
+
+    /// <summary>Move a connection into another project on this machine, secrets and all — see
+    /// <see cref="ConnectionProjectMove"/> for what is kept, what is rolled back and why.</summary>
+    public async Task<bool> MoveConnectionToProjectAsync(Guid id, string projectDirectory)
+    {
+        var outcome = await new ConnectionProjectMove(_ctx).MoveAsync(id, projectDirectory);
+        if (outcome.Moved)
+        {
+            foreach (var tab in outcome.DetachedTabs) ApplyConnectionDisplay(tab);
+            RefreshConnections();
+            OnPropertyChanged(nameof(SelectedTabConnection));
+            OnPropertyChanged(nameof(StatusTip));
+        }
+        _ctx.SetStatus(outcome.Status);
+        return outcome.Moved;
+    }
+
     /// <summary>
     /// Add every connection in a clipboard payload, each with a fresh id, a name that does not collide with
     /// one already in the project, and no password. Returns how many landed; zero means the clipboard did
@@ -1176,15 +1355,8 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     /// pasting into a project that has never seen it should not rename it.
     /// </summary>
     private string UniqueName(string baseName, bool alwaysSuffix = true)
-    {
-        var existing = _ctx.Project?.Manifest.Connections.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
-                       ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!alwaysSuffix && !existing.Contains(baseName)) return baseName;
-
-        var candidate = $"{baseName} (copy)";
-        for (var n = 2; existing.Contains(candidate); n++) candidate = $"{baseName} (copy {n})";
-        return candidate;
-    }
+        => ConnectionNames.Unique(
+            _ctx.Project?.Manifest.Connections.Select(c => c.Name) ?? [], baseName, alwaysSuffix);
 
     // ---- folders (#80) -------------------------------------------------------------------------
     //
@@ -1372,6 +1544,9 @@ public sealed partial class ConnectionsViewModel : ObservableObject
         var removed = _ctx.Project.Manifest.Connections.FirstOrDefault(c => c.Id == id);
         _ctx.Project.Manifest.Connections.RemoveAll(c => c.Id == id);
 
+        // The record of a verified login goes with the connection (ids are never reused, but nothing should
+        // outlive what it describes).
+        _ctx.Credentials.PasswordChanged(id);
         try
         {
             if (_ctx.Secrets is not null) await _ctx.Secrets.DeleteAsync(id, CancellationToken.None);
@@ -1416,6 +1591,67 @@ public sealed partial class ConnectionsViewModel : ObservableObject
 
         if (Selected?.ConnectionId == connectionId) CrashReporter.Observe(ConnectAsync(Selected, isExplicit: false), "connections.warm");
         _ctx.SetStatus("Schema metadata refreshed.");
+    }
+
+    /// <summary>
+    /// Re-enter password… on a server row: the one way to replace a saved password that has logged in here
+    /// before, since a refusal of one no longer asks (<see cref="ConnectionFailedException.VerifiedRefusal"/>).
+    /// <para>
+    /// Every pool on the server goes first — a live session would be served without resolving anything, and the
+    /// question would then wait for whatever connects next, which may be background work that must never ask.
+    /// That takes an open transaction with it, so it is asked about first, as a metadata refresh does (#131).
+    /// Then the resolver starts the re-entry (<see cref="CredentialResolver.BeginReentry"/>: the record forgotten,
+    /// the next resolve asks with <see cref="PasswordReentryText.ReenterReason"/>) and a <b>user-initiated</b>
+    /// connect runs at once, which is what asks. <see cref="CredentialResolver.EndReentry"/> takes back a refresh
+    /// that connect never consumed. The answer is saved to the keychain only once it has logged in
+    /// (<see cref="CredentialResolver.SaveIfWorkedAsync"/>), which records it as verified again.
+    /// </para>
+    /// </summary>
+    public async Task ReenterPasswordAsync(Guid connectionId)
+    {
+        if (_ctx.FindConnection(connectionId) is not { } info || !_ctx.Credentials.KeepsSavedPassword(info)) return;
+
+        int? reentry = null;
+        var connected = false;
+        try
+        {
+            if (!await TransactionGuard.ConfirmForConnectionAsync(
+                    _ctx.Transactions, _dialogs, connectionId, "re-enter this connection's password"))
+                return;
+
+            await _ctx.Sessions.EvictConnectionAsync(connectionId);
+            reentry = _ctx.Credentials.BeginReentry(connectionId, PasswordReentryText.ReenterReason);
+            await _ctx.Sessions.ConnectForUserAsync(info, CancellationToken.None);
+            connected = true;
+            _ctx.SetStatus($"Connected to '{info.Name}'.");
+        }
+        catch (ConnectionFailedException ex) when (ex.Declined)
+        {
+            _ctx.SetStatus("Password not changed.");
+        }
+        catch (ConnectionFailedException ex)
+        {
+            _ctx.SetStatus(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            // Called from a menu click (async void): nothing here may escape to the dispatcher — the transaction
+            // guard's rollback and the evict included.
+            _ctx.SetStatus($"Could not re-enter the password for '{info.Name}': {SafeErrorText.Of(ex)}");
+        }
+        finally
+        {
+            if (reentry is { } generation) _ctx.Credentials.EndReentry(connectionId, generation);
+            RefreshIndicators(connectionId);
+        }
+
+        // The row may still hold the refusal it showed; a collapsed one just forgets its children. On its own:
+        // a tree that fails to re-read must not turn a password that was just saved into "could not re-enter".
+        if (connected && _nodes.TryGetValue(connectionId, out var node))
+        {
+            try { await node.RefreshAsync(); }
+            catch (Exception ex) { _ctx.SetStatus($"Connected to '{info.Name}', but its tree could not be re-read: {SafeErrorText.Of(ex)}"); }
+        }
     }
 
     /// <summary>
@@ -1574,7 +1810,11 @@ public sealed partial class ConnectionsViewModel : ObservableObject
 
         try
         {
-            var session = await _ctx.Sessions.GetOrConnectAsync(info, cts.Token);
+            // The Connect button may ask for a refused password and retry once (AuthRetry); a warm-up never
+            // does — background work must not raise a prompt on a failure.
+            var session = isExplicit
+                ? await _ctx.Sessions.ConnectForUserAsync(info, cts.Token)
+                : await _ctx.Sessions.GetOrConnectAsync(info, cts.Token);
             if (cts.IsCancellationRequested)
             {
                 // Cancelled during the open, but the attempt still produced a live session (cancel raced
@@ -1592,18 +1832,43 @@ public sealed partial class ConnectionsViewModel : ObservableObject
                 : $"Connected to {info.Name} · {snapshot.Tables.Count} tables.");
         }
         catch (OperationCanceledException) { /* cancelled — the cancel path already set Disconnected */ }
-        catch (ConnectionFailedException)
+        catch (ConnectionFailedException failure)
         {
             // A cancelled attempt surfaces here too (the session manager wraps the cancellation), so bail
             // on cancellation to leave the deliberate Disconnected state and avoid a spurious failure status.
             if (cts.IsCancellationRequested || !IsCurrentAttempt(epoch, tab)) return;
-            State = ConnectionState.Disconnected;
-            if (isExplicit) _ctx.SetStatus($"Could not connect to {info.Name}.");
+            SyncStateFromLink(tab);   // Failed — or Disconnected when the prompt was dismissed
+            RefreshTabConnectionState();
+            // Two refused logins whose status must say more than "could not connect", because nothing asked for a
+            // password: a saved password that has worked here (the server's sentence and the way to replace it —
+            // read from the exception's type, never its words), and a refusal no password can fix (LoginBlocked:
+            // the server's sentence is the only thing that says what to do).
+            if (isExplicit)
+                _ctx.SetStatus(PasswordReentryText.IsVerifiedRefusal(failure)
+                    ? PasswordReentryText.Append(failure.Message, verifiedRefusal: true)
+                    : IsLoginBlocked(info, failure)
+                        ? failure.Message
+                        : $"Could not connect to {info.Name}.");
         }
         catch
         {
             // Unexpected preamble fault: fail closed to Disconnected, never disrupt the UI.
             if (!cts.IsCancellationRequested && IsCurrentAttempt(epoch, tab)) State = ConnectionState.Disconnected;
+        }
+    }
+
+    /// <summary>Whether the engine reads <paramref name="failure"/> as a refusal no password can fix. An engine
+    /// this build doesn't have, or a classifier that throws, is "no" — the plain status is shown.</summary>
+    private bool IsLoginBlocked(ConnectionInfo info, Exception failure)
+    {
+        try
+        {
+            return WorkspaceContext.ProviderFor(_ctx.Providers, info.ProviderId)?.ClassifyException(failure)
+                   == DbErrorKind.LoginBlocked;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 

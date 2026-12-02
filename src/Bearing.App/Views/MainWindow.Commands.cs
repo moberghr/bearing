@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Bearing.App.Editing;
@@ -106,6 +107,10 @@ public partial class MainWindow
         r.Register(new KeyCommand(CommandIds.ConnectionNew, "New connection…", KeyScope.Global, "Connection", async () => await AddConnectionAsync()));
         r.Register(new KeyCommand(CommandIds.ConnectionImportDBeaver, "Import connections: from DBeaver…",
             KeyScope.Global, "Connection", async () => await ImportFromDBeaverAsync()));
+        r.Register(new KeyCommand(CommandIds.ConnectionImportFile, "Import connections: from a Bearing export file…",
+            KeyScope.Global, "Connection", async () => await ImportConnectionsFileAsync()));
+        r.Register(new KeyCommand(CommandIds.ConnectionExport, "Export connections…",
+            KeyScope.Global, "Connection", async () => await ExportConnectionsAsync()));
         // canRun is what keeps these out of the palette until they mean something — CommandPaletteHost
         // ranks only commands that can run — and what greys the toolbar buttons. Commit also asks whether
         // the transaction is still committable: a statement in it may have failed (#131).
@@ -287,6 +292,11 @@ public partial class MainWindow
         MenuToggleSidePane.InputGesture = MenuGesture(CommandIds.ViewToggleSidePane);
         MenuRun.InputGesture = MenuGesture(CommandIds.Run);
         MenuExportRun.InputGesture = MenuGesture(CommandIds.QueryExportRun);
+        foreach (var item in MainMenu.GetLogicalDescendants().OfType<MenuItem>())
+        {
+            if (item.Tag is string id) item.InputGesture = MenuGesture(id);   // OnMenuCommandClick's items
+        }
+        EditorRail.SyncGestures();      // and the editor rail's tooltips
     }
 
     private KeyGesture? MenuGesture(string commandId) => MenuGestures.For(_dispatcher.Keymap, commandId);
@@ -339,7 +349,7 @@ public partial class MainWindow
     {
         if (Vm is null) return;
         _palette.ShowQuickPick("Select project…", Vm.RecentProjects.Select(p =>
-            (p.Name, (Action)(() => ProjectCombo.SelectedItem = p))).ToList());
+            (p.Name, (Action)(() => SwitchProject(p)))).ToList());
     }
 
     /// <summary>tab.moveToProject: pick where the selected tab goes, from the recent projects but its own.</summary>
@@ -497,7 +507,7 @@ public partial class MainWindow
     {
         if (Vm is null) return;
         _palette.ShowQuickPick("Select database…", Vm.Connections.TabDatabases.Select(d =>
-            (d, (Action)(() => DatabasePicker.SelectedItem = d))).ToList());
+            (d, (Action)(() => Vm.Connections.SelectedTabDatabase = d))).ToList());
     }
 
     // ---- run / open / save / tabs ------------------------------------------------------------

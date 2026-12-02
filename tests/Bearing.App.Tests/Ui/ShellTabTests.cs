@@ -237,6 +237,71 @@ public class ShellTabTests
         Assert.Contains("pin", affordances);
     });
 
+    /// <summary>The pin toggle acts on release over it: a press that slips onto it can be dragged off again
+    /// (owner, 2026-11-27 — pinning by accident was too easy).</summary>
+    [Fact]
+    public Task The_pin_toggle_acts_on_release_over_it() => _ui.Run(async () =>
+    {
+        using var shell = await ShellHarness.ShowAsync(nameof(The_pin_toggle_acts_on_release_over_it));
+        var workspace = shell.Vm.Workspace;
+        workspace.Tabs.Clear();
+        var tab = workspace.NewTab("-- one");
+        var other = workspace.NewTab("-- two");
+        shell.Pump();
+
+        var pin = Item(shell, "TabStrip", tab).GetVisualDescendants().OfType<Border>().Single(b => b.Tag is "pin");
+        Assert.Equal(12, pin.Bounds.Width);
+        var on = pin.TranslatePoint(new Point(6, 6), shell.Window)!.Value;
+
+        shell.Window.MouseMove(on);
+        shell.Window.MouseDown(on, MouseButton.Left);
+        Assert.False(tab.IsPinned);   // nothing on press
+        var off = new Point(on.X - 40, on.Y);
+        shell.Window.MouseMove(off, RawInputModifiers.LeftMouseButton);
+        shell.Window.MouseUp(off, MouseButton.Left);
+        shell.Pump();
+        Assert.False(tab.IsPinned);   // released off it: no pin
+
+        // A full click — on the other tab, or a second press here would read as a double-click on the header.
+        pin = Item(shell, "TabStrip", other).GetVisualDescendants().OfType<Border>().Single(b => b.Tag is "pin");
+        on = pin.TranslatePoint(new Point(6, 6), shell.Window)!.Value;
+        shell.Window.MouseMove(on);
+        shell.Window.MouseDown(on, MouseButton.Left);
+        Assert.False(other.IsPinned);   // nothing on press
+        shell.Window.MouseUp(on, MouseButton.Left);
+        shell.Pump();
+        Assert.True(other.IsPinned);
+    });
+
+    /// <summary>
+    /// The whole tab answers a right-click and a hover, not only its label: the menu and the hover card hung off
+    /// the header's StackPanel, which is hit-tested through its padding and the gaps between its parts.
+    /// </summary>
+    [Fact]
+    public Task A_right_click_in_a_tab_s_padding_opens_its_menu() => _ui.Run(async () =>
+    {
+        using var shell = await ShellHarness.ShowAsync(nameof(A_right_click_in_a_tab_s_padding_opens_its_menu));
+        var workspace = shell.Vm.Workspace;
+        workspace.Tabs.Clear();
+        workspace.NewTab("-- one");
+        var second = workspace.NewTab("-- two");
+        shell.Pump();
+
+        var item = Item(shell, "TabStrip", second);
+        Assert.IsType<Bearing.App.Controls.TabTooltipCard>(ToolTip.GetTip(item));
+        Assert.Empty(shell.Window.GetVisualDescendants().OfType<MenuFlyoutPresenter>());
+
+        // Two pixels in from the item's corner: inside its padding, outside the template's content.
+        var at = item.TranslatePoint(new Point(2, 2), shell.Window)!.Value;
+        shell.Window.MouseMove(at);
+        shell.Window.MouseDown(at, MouseButton.Right);
+        shell.Window.MouseUp(at, MouseButton.Right);
+        shell.Pump();
+
+        var menu = Assert.Single(shell.Window.GetVisualDescendants().OfType<MenuFlyoutPresenter>());
+        Assert.Contains(menu.Items.OfType<MenuItem>(), i => i.Header as string == "Close");
+    });
+
     /// <summary>
     /// A press in a tab's own padding selects it, like a press on its name. A TabStripItem is padded 10x5, so
     /// a handler in the item template missed those pixels while the strip still moved its own SelectedIndex —

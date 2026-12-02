@@ -125,15 +125,21 @@ public partial class App : Application
                     ? (providerId, sql) => ProviderTraits.For(providerId).Dialect.RedactLiterals(sql)
                     : null);
             IRecentProjects recentProjects = _demo?.RecentProjects ?? new FileRecentProjects();
+            // Which saved passwords have logged in on this machine (ids and dates, never a secret). A demo session
+            // keeps its own inside its temp directory, like every other store it has (§9.7).
+            var verifiedLogins = _demo?.VerifiedLogins ?? new FileVerifiedLogins();
 
             var vm = new ShellViewModel(providers, projectStore, sessionStore, queryLog, recentProjects,
                 dialogs: new Views.DialogService(),
                 credentialPrompt: new Views.DialogCredentialPrompt(),
                 settings: settings,
                 // Browse Azure lists the user's real Azure servers; a demo session touches nothing real (§9.7).
-                azureCatalog: _demo is null ? new AzureCatalog() : null);
+                azureCatalog: _demo is null ? new AzureCatalog() : null,
+                verifiedLogins: verifiedLogins);
             // A settings file that can't be written is a status-bar problem, not a crash (§5.2).
             settings.SaveFailed = message => vm.StatusText = message;
+            // So is the verified-logins record: it is written from the connect path, off the UI thread.
+            verifiedLogins.WriteFailed = message => Dispatcher.UIThread.Post(() => vm.StatusText = message);
             LogStartup("vm created");
             var window = new MainWindow { DataContext = vm };
 

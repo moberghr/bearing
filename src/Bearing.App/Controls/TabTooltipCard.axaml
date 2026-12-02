@@ -1,0 +1,30 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="using:Bearing.App.Converters"
+             xmlns:vm="using:Bearing.App.ViewModels"
+             x:Class="Bearing.App.Controls.TabTooltipCard"
+             x:DataType="vm:EditorTabViewModel">
+  <!-- A tab's hover card (docs/redesign SPEC §3.4): which connection a background tab runs on, without
+       switching to it. File name; env dot + connection · Environment; database · commit mode (· read-only);
+       then where the file lives, which is what the tab's tooltip said before. -->
+  <StackPanel Spacing="3" MinWidth="180">
+    <TextBlock Text="{Binding Header}" FontWeight="SemiBold"/>
+    <StackPanel Orientation="Horizontal" Spacing="6"
+                IsVisible="{Binding ConnectionName, Converter={x:Static ObjectConverters.IsNotNull}}">
+      <!-- Grey under the environment colour: an untagged connection gets the grey dot (dev, §3.8). -->
+      <Panel Width="8" Height="8" VerticalAlignment="Center">
+        <Ellipse Fill="{DynamicResource Text.Muted}"/>
+        <Ellipse Fill="{Binding ConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=dot}"/>
+      </Panel>
+      <TextBlock Text="{Binding ConnectionName}" VerticalAlignment="Center"/>
+      <TextBlock Text="·" Foreground="{DynamicResource Text.Faint}" VerticalAlignment="Center"
+                 IsVisible="{Binding EnvironmentLabel, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+      <TextBlock Text="{Binding EnvironmentLabel}" FontWeight="SemiBold" VerticalAlignment="Center"
+                 Foreground="{Binding ConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=label}"/>
+    </StackPanel>
+    <TextBlock Text="{Binding ConnectionDetail}" Foreground="{DynamicResource Text.Muted}"
+               IsVisible="{Binding ConnectionDetail, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+    <TextBlock Text="{Binding HeaderTooltip}" Foreground="{DynamicResource Text.Dim}"
+               FontSize="{DynamicResource Font.Small}" Margin="0,2,0,0"/>
+  </StackPanel>
+</UserControl>

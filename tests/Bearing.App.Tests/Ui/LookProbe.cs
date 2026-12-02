@@ -14,6 +14,7 @@ using Avalonia.Headless;
 using Avalonia.VisualTree;
 using Bearing.App.Theming;
 using Bearing.Core.Data;
+using Bearing.Core.Logging;
 using Bearing.Core.Workspace;
 using Bearing.Demo;
 using Bearing.Sql;
@@ -159,6 +160,83 @@ public class LookProbe
         });
     }
 
+    /// <summary>The history panel's connection filter and its two groupings: by day, by connection, and
+    /// narrowed to one connection.</summary>
+    [SkippableFact]
+    public Task HistoryPanel()
+    {
+        var dir = CaptureDir();
+        return _ui.Run(async () =>
+        {
+            using var shell = await ShellHarness.ShowAsync(nameof(HistoryPanel));
+            var prod = new ConnectionInfo
+            {
+                Id = Guid.NewGuid(), Name = "orders PROD", ProviderId = "postgres", Database = "orders",
+                Environment = "prod", EnvironmentColor = "#E46876",
+            };
+            var staging = new ConnectionInfo
+            {
+                Id = Guid.NewGuid(), Name = "orders STAGING", ProviderId = "postgres", Database = "orders",
+                Environment = "staging", EnvironmentColor = "#E6C384",
+            };
+            var local = new ConnectionInfo
+            {
+                Id = Guid.NewGuid(), Name = "local", ProviderId = "postgres", Database = "orders",
+                Environment = "local", EnvironmentColor = "#7AA89F",
+            };
+            foreach (var c in new[] { prod, staging, local })
+                await shell.Vm.Connections.AddOrUpdateConnectionAsync(c, null);
+
+            var now = DateTimeOffset.Now;
+            (ConnectionInfo On, double HoursAgo, string Sql, bool Ok)[] ran =
+            [
+                (local, 0.1, "select * from orders where status = 'open' order by created_at desc", true),
+                (local, 0.4, "update orders set status = 'shipped' where id = 4211", true),
+                (staging, 1.5, "select count(*) from order_lines group by order_id", true),
+                (prod, 3, "select id, total from orders where customer_id = 77", true),
+                (staging, 26, "alter table orders add column note text", true),
+                (prod, 27, "select * from order where id = 1", false),
+                (local, 50, "select version()", true),
+                (prod, 75, "select status, count(*) from orders group by status", true),
+            ];
+            var log = shell.Vm.Context.QueryLog;
+            var landed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var count = 0;
+            log.Appended += _ => { if (Interlocked.Increment(ref count) == ran.Length) landed.TrySetResult(); };
+            foreach (var r in ran.Reverse())   // oldest first, as a log fills
+            {
+                log.Append(new QueryLogEntry
+                {
+                    ExecutedAt = now.AddHours(-r.HoursAgo),
+                    ProviderId = "postgres",
+                    ConnectionName = r.On.Name,
+                    ConnectionId = r.On.Id,
+                    Database = "orders",
+                    SqlText = r.Sql,
+                    Duration = TimeSpan.FromMilliseconds(12),
+                    RowCount = r.Ok ? 5 : 0,
+                    Success = r.Ok,
+                    ErrorMessage = r.Ok ? null : "syntax error at or near \"order\"",
+                });
+            }
+            await landed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            shell.Vm.ShowPanel(SidePanel.History);
+            await shell.Vm.History.ReloadAsync(CancellationToken.None);
+            shell.Pump();
+            Write(shell.Window, dir, "history-by-day.png");
+
+            shell.Vm.History.Grouping = HistoryGrouping.Connection;
+            shell.Pump();
+            Write(shell.Window, dir, "history-by-connection.png");
+
+            shell.Vm.History.SelectedConnection = shell.Vm.History.ConnectionOptions.Single(o => o.Label == prod.Name);
+            await shell.Vm.History.ReloadAsync(CancellationToken.None);
+            shell.Pump();
+            Write(shell.Window, dir, "history-one-connection.png");
+        });
+    }
+
     /// <summary>The confirmation for the two destructive actions (#101), which every one of them raises.</summary>
     [SkippableFact]
     public Task BackendConfirmations()
@@ -208,6 +286,56 @@ public class LookProbe
             Write(dialog, dir, "connection-safety-production.png");
 
             dialog.Close();
+        });
+    }
+
+    /// <summary>The connection dialog's Test status row in each state it has: not tested, testing (with Stop),
+    /// connected, and a failure with its wrapped error and Copy.</summary>
+    [SkippableFact]
+    public Task ConnectionTestStatusRow()
+    {
+        var dir = CaptureDir();
+        return _ui.Run(() =>
+        {
+            var existing = new Bearing.Core.Data.ConnectionInfo
+            {
+                Id = Guid.NewGuid(), Name = "orders", ProviderId = "postgres",
+                Host = "db.example", Port = 5432, Database = "orders", User = "app",
+            };
+
+            void Capture(string file, Action<TaskCompletionSource<bool>>? finish)
+            {
+                var answer = new TaskCompletionSource<bool>();
+                var dialog = new ConnectionDialog(existing, "secret", test: (_, _, _, _) => answer.Task);
+                dialog.Show();
+                if (file != "connection-test-not-tested.png")
+                {
+                    dialog.FindControl<Button>("TestButton")!
+                        .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    if (finish is not null)
+                    {
+                        finish(answer);
+                        // A result is held back for a moment before it shows; wait that out on real time.
+                        var row = dialog.FindControl<Bearing.App.Controls.ConnectionTestStatusView>("TestStatus")!;
+                        var deadline = DateTime.UtcNow.AddSeconds(5);
+                        while (row.Status.Phase == Bearing.App.Connections.ConnectionTestPhase.Testing
+                               && DateTime.UtcNow < deadline)
+                        {
+                            System.Threading.Thread.Sleep(20);
+                            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                        }
+                    }
+                }
+                Write(dialog, dir, file);
+                dialog.Close();
+            }
+
+            Capture("connection-test-not-tested.png", null);
+            Capture("connection-test-testing.png", null);
+            Capture("connection-test-connected.png", a => a.SetResult(true));
+            Capture("connection-test-failed.png", a => a.SetException(new InvalidOperationException(
+                "28P01: password authentication failed for user \"app\". Failed to connect to 10.20.4.17:5432 "
+                + "after trying the configured TLS mode; the server closed the connection during startup.")));
         });
     }
 
@@ -279,6 +407,44 @@ public class LookProbe
             workspace.SelectedTab = workspace.UnpinnedTabs[1];
             shell.Pump();
             Write(shell.Window, dir, "pinned-unselected.png");
+        });
+    }
+
+    /// <summary>Tagged and untagged tabs side by side, the active one untagged: their spacing has to match.</summary>
+    [SkippableFact]
+    public Task MixedTabs()
+    {
+        var dir = CaptureDir();
+        return _ui.Run(async () =>
+        {
+            using var shell = await ShellHarness.ShowAsync(nameof(MixedTabs));
+            var workspace = shell.Vm.Workspace;
+            workspace.Tabs.Clear();
+            async Task<Guid> Conn(string name, string hex)
+            {
+                var conn = new ConnectionInfo
+                {
+                    Id = Guid.NewGuid(), Name = name, ProviderId = "postgres", Database = "pagila",
+                    Environment = name, EnvironmentColor = hex,
+                };
+                await shell.Vm.Connections.AddOrUpdateConnectionAsync(conn, password: null);
+                return conn.Id;
+            }
+            var green = await Conn("dev", "#46A758");
+            var amber = await Conn("staging", "#E3B457");
+            var red = await Conn("prod", "#E5484D");
+            Guid?[] tags = [green, amber, amber, null, null, null, red];
+            EditorTabViewModel? active = null;
+            for (var i = 0; i < tags.Length; i++)
+            {
+                var tab = workspace.NewTab("-- x");
+                tab.DisplayName = $"scratch-{i + 1}";
+                shell.Vm.Connections.SetTabConnection(tab, tags[i]);
+                if (i == 4) active = tab;
+            }
+            shell.Vm.Context.SelectedTab = active;
+            shell.Pump();
+            Write(shell.Window, dir, "mixed-tabs.png");
         });
     }
 
@@ -776,6 +942,70 @@ public class LookProbe
             if (recent.Items.OfType<MenuItem>().FirstOrDefault() is { } first)
                 WritePopup(first, dir, "script-uses-recent-menu.png");
             menu.Close();
+        });
+    }
+
+    /// <summary>
+    /// The right-click menus: the results grid's real <c>MenuFlyout</c> with its "Copy as" submenu open, and a
+    /// XAML-style <c>ContextMenu</c> (the sidebar's kind) holding every row shape — gesture, tick icon, disabled,
+    /// separator, danger — since the two use different presenters.
+    /// </summary>
+    [SkippableFact]
+    public Task ContextMenus()
+    {
+        var dir = CaptureDir();
+        return _ui.Run(() =>
+        {
+            var result = ResultsHarness.ForeignKeyResult([[1, 7, "one"], [2, 8, "two"]], editable: true);
+            var (window, view) = ResultsHarness.Show(result);
+            var grid = ResultsHarness.Grid(view);
+            var flyout = Assert.IsType<MenuFlyout>(grid.ContextFlyout);
+            flyout.ShowAt(grid);
+            Pump(window);
+            var items = flyout.Items.OfType<MenuItem>().ToList();
+            if (items.FirstOrDefault() is { } first) WritePopup(first, dir, "menu-results.png");
+            if (items.FirstOrDefault(i => (i.Header as string) == "Copy as") is { } copyAs)
+            {
+                copyAs.Open();
+                Pump(window);
+                if (copyAs.Items.OfType<MenuItem>().FirstOrDefault() is { } sub)
+                    WritePopup(sub, dir, "menu-results-submenu.png");
+            }
+            flyout.Hide();
+
+            var tick = new TextBlock { Text = "✓" };
+            var danger = new MenuItem { Header = "Delete connection…" };
+            danger.Classes.Add("danger");
+            var menu = new ContextMenu
+            {
+                Items =
+                {
+                    new MenuItem { Header = "Connect" },
+                    new MenuItem { Header = "New query tab", InputGesture = Avalonia.Input.KeyGesture.Parse("Ctrl+T") },
+                    new MenuItem { Header = "Copy connection", InputGesture = Avalonia.Input.KeyGesture.Parse("Ctrl+Shift+C") },
+                    new MenuItem { Header = "Paste connection", IsEnabled = false },
+                    new Separator(),
+                    new MenuItem { Header = "Simple layout", Icon = tick },
+                    new MenuItem { Header = "Full layout" },
+                    new MenuItem { Header = "Recent scripts", Items = { new MenuItem { Header = "daily_totals.sql" } } },
+                    new Separator(),
+                    danger,
+                },
+            };
+            menu.Open(grid);
+            Pump(window);
+            if (menu.Items.OfType<MenuItem>().FirstOrDefault() is { } top) WritePopup(top, dir, "menu-context.png");
+            // The hover row and the danger row's hover, under a real pointer.
+            foreach (var (row, name) in new[] { (menu.Items[1], "menu-context-hover.png"), (danger, "menu-context-danger.png") })
+            {
+                if (row is not MenuItem item || item.TranslatePoint(new Point(40, item.Bounds.Height / 2), window) is not { } at)
+                    continue;
+                window.MouseMove(at, Avalonia.Input.RawInputModifiers.None);
+                Pump(window);
+                WritePopup(item, dir, name);
+            }
+            menu.Close();
+            window.Close();
         });
     }
 

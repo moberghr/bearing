@@ -4,7 +4,7 @@ namespace Bearing.App.Theming;
 
 /// <summary>
 /// Resolves a connection's environment hex color to the app-wide accent used by
-/// <c>ConnectionBrush</c> (tab accent, dots, results accent, status-bar line). An untagged or
+/// <c>ConnectionBrush</c> (the result-set tabs' underline). An untagged or
 /// unparseable connection falls back to a neutral slate so the accent still renders subtly.
 /// </summary>
 public static class ConnectionColors

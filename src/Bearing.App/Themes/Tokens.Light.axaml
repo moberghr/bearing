@@ -21,7 +21,7 @@
   <Color x:Key="Bg.Select">#D2E7EC</Color>
   <Color x:Key="Bg.Hover">#E1E6EC</Color>
   <Color x:Key="Bg.Warn">#FBF2DC</Color>
-  <Color x:Key="Select.Text">#5598C2E8</Color>
+  <Color x:Key="Select.Text">#8098C2E8</Color>
 
   <!-- Results grid body -->
   <Color x:Key="Grid.Line">#E3E8ED</Color>
@@ -48,6 +48,10 @@
   <Color x:Key="Ok.Green">#4A7F25</Color>
   <Color x:Key="Warn.Amber">#A2730C</Color>
   <Color x:Key="Error.Red">#BE343B</Color>
+  <Color x:Key="Env.Neutral">#8A949F</Color>
+  <Color x:Key="Badge.Danger.Bg">#F6D7D4</Color>
+  <Color x:Key="Badge.Danger.Text">#8E2A26</Color>
+  <Color x:Key="Button.Danger">#B8322B</Color>
 
   <!-- Schema-tree glyph hues -->
   <Color x:Key="Tree.Folder">#A87B12</Color>
@@ -61,5 +65,6 @@
   <Color x:Key="Status.Connected">#1E9A52</Color>
   <Color x:Key="Status.Connecting">#3474C4</Color>
   <Color x:Key="Status.Disconnected">#CC3426</Color>
+  <Color x:Key="Status.Idle">#8A939D</Color>
 
 </ResourceDictionary>

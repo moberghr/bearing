@@ -12,12 +12,10 @@ namespace Bearing.App.Tests.Ui;
 /// <summary>
 /// The manual-commit checkbox in the connection dialog's Safety group (#131): that it loads from the record,
 /// that it reaches the record on save, that it re-words the advisory note, and that the Production preset
-/// deliberately leaves it alone.
+/// turns it on along with the rest of the safety group.
 /// <para>
-/// The last of those is the one worth a test. Every other setting in that group is turned on by the preset,
-/// so leaving this one off looks like an oversight until something asserts that it is a decision: the other
-/// three narrow what a connection will do, while this one changes what every write <i>is</i>, and a preset
-/// button is not where someone opts into two clicks per write for the life of a connection.
+/// The preset used to leave it off on purpose (#131). The redesign reversed that
+/// (docs/redesign/DECISIONS.md #3) once the commit mode sat in view beside Run on every tab.
 /// </para>
 /// <para>
 /// Nothing here claims a visual (§0.2/§4.3): these read a checkbox's state, a record's field and a
@@ -86,9 +84,10 @@ public class ManualCommitDialogTests
         Assert.Contains("nothing will open a transaction", Note(d.Dialog));
     });
 
-    /// <summary>See the class remarks: this is a decision, not an oversight.</summary>
+    /// <summary>Production turns on the whole group (docs/redesign/DECISIONS.md #3). With read-only also on, the
+    /// note says nothing will open a transaction — true until the user unticks read-only.</summary>
     [Fact]
-    public Task The_production_preset_turns_on_the_other_safety_settings_and_not_this_one() => _ui.Run(() =>
+    public Task The_production_preset_turns_on_every_safety_setting_including_this_one() => _ui.Run(() =>
     {
         using var d = new Disposer(ConnectionEditorProbe.Dialog());
         var preset = d.Dialog.GetLogicalDescendants().OfType<Button>()
@@ -98,7 +97,7 @@ public class ManualCommitDialogTests
 
         Assert.True(Box(d.Dialog, "ConfirmWritesBox").IsChecked);
         Assert.True(Box(d.Dialog, "ReadOnlyBox").IsChecked);
-        Assert.False(Box(d.Dialog, "ManualCommitBox").IsChecked);
+        Assert.True(Box(d.Dialog, "ManualCommitBox").IsChecked);
     });
 
     /// <summary>

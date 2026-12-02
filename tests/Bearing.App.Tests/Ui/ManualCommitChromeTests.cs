@@ -68,17 +68,24 @@ public class ManualCommitChromeTests
         using var shell = await ShellHarness.ShowAsync("tx-chrome-off", provider);
         Dump(shell, "01-no-transaction");
 
-        Assert.False(Named(shell, "CommitButton").IsVisible);
-        Assert.False(Named(shell, "RollbackButton").IsVisible);
-        Assert.False(Named(shell, "TransactionChip").IsVisible);
+        // Effective visibility: on the connection bar the pair and the chip hide as one group (with its
+        // divider), so their own IsVisible stays true — "not on screen" is the claim.
+        Assert.False(Named(shell, "CommitButton").IsEffectivelyVisible);
+        Assert.False(Named(shell, "RollbackButton").IsEffectivelyVisible);
+        Assert.False(Named(shell, "TransactionChip").IsEffectivelyVisible);
 
         await OpenAsync(shell, provider);
         Dump(shell, "02-transaction-open");
 
-        Assert.True(Named(shell, "CommitButton").IsVisible);
-        Assert.True(Named(shell, "RollbackButton").IsVisible);
-        Assert.True(Named(shell, "TransactionChip").IsVisible);
+        Assert.True(Named(shell, "CommitButton").IsEffectivelyVisible);
+        Assert.True(Named(shell, "RollbackButton").IsEffectivelyVisible);
+        Assert.True(Named(shell, "TransactionChip").IsEffectivelyVisible);
         Assert.Contains("uncommitted", shell.Vm.Execution.TransactionText);
+        // Screen-reader names say what the button does to what (docs/redesign SPEC §3.5).
+        Assert.Matches(@"^Commit transaction, \d+ pending statements?$",
+            Avalonia.Automation.AutomationProperties.GetName(Named(shell, "CommitButton")));
+        Assert.Matches(@"^Roll back transaction, \d+ pending statements?$",
+            Avalonia.Automation.AutomationProperties.GetName(Named(shell, "RollbackButton")));
     });
 
     /// <summary>
@@ -161,8 +168,10 @@ public class ManualCommitChromeTests
         Assert.Equal("Auto", shell.Vm.Execution.CommitModeLabel);
         Assert.DoesNotContain("manual", pill.Classes);
 
-        // Clicked, the way the toolbar reaches it.
-        pill.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        // The connection bar's dropdown: pick "Manual" from its menu, the way a user does.
+        var manual = Assert.IsType<MenuFlyout>(((Button)pill).Flyout).Items.OfType<MenuItem>()
+            .Single(i => (i.Header as string) == "Manual");
+        manual.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         shell.Pump();
         Dump(shell, "07-mode-manual-overridden");
 

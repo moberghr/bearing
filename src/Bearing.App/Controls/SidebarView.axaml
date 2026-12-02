@@ -2,6 +2,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="using:Bearing.App.Controls"
              xmlns:vm="using:Bearing.App.ViewModels"
+             xmlns:conv="using:Bearing.App.Converters"
+             xmlns:ws="using:Bearing.Core.Workspace"
              xmlns:ae="using:AvaloniaEdit"
              x:Class="Bearing.App.Controls.SidebarView"
              x:DataType="vm:ShellViewModel">
@@ -15,39 +17,85 @@
           <!-- ===== Connections / servers panel (connection → databases → objects tree) ===== -->
           <DockPanel Margin="8,8,6,6"
                      IsVisible="{Binding ActivePanel, Converter={StaticResource EnumToBool}, ConverterParameter=Schema}">
+            <!-- Header (docs/redesign SPEC §3.3): CONNECTIONS, then three outlined icon buttons — Filter, View,
+                 New connection. The tree-shape toggle (§9.14) and New folder moved into View's menu. -->
             <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto" Margin="2,0,2,6">
+              <Grid.Styles>
+                <Style Selector="Button.outlined">
+                  <Setter Property="Width" Value="27"/>
+                  <Setter Property="Height" Value="23"/>
+                  <Setter Property="Padding" Value="0"/>
+                  <Setter Property="Margin" Value="6,0,0,0"/>
+                  <Setter Property="Background" Value="Transparent"/>
+                  <Setter Property="BorderBrush" Value="{DynamicResource Border.Control}"/>
+                  <Setter Property="BorderThickness" Value="1"/>
+                  <Setter Property="CornerRadius" Value="6"/>
+                  <Setter Property="Foreground" Value="{DynamicResource Text.Muted}"/>
+                  <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                  <Setter Property="VerticalContentAlignment" Value="Center"/>
+                  <Setter Property="Cursor" Value="Hand"/>
+                </Style>
+                <Style Selector="Button.outlined:pointerover /template/ ContentPresenter">
+                  <Setter Property="Background" Value="{DynamicResource Bg.Hover}"/>
+                  <Setter Property="BorderBrush" Value="{DynamicResource Border.Control}"/>
+                </Style>
+                <!-- LineIcon sets no stroke of its own (see its remarks): the button's Foreground, so hover and
+                     the filter's "on" state recolour the glyph. Without this the icons draw invisibly. -->
+                <Style Selector="Button.outlined Path">
+                  <Setter Property="Stroke" Value="{Binding $parent[Button].Foreground}"/>
+                </Style>
+                <Style Selector="Button.outlined.on">
+                  <Setter Property="Foreground" Value="{DynamicResource Accent.Brand}"/>
+                </Style>
+              </Grid.Styles>
               <TextBlock Grid.Column="0" Text="CONNECTIONS" FontSize="{DynamicResource Font.Small}" FontWeight="Bold"
-                         Foreground="{DynamicResource Text.Dim}" VerticalAlignment="Center"/>
-              <!-- How a database arranges its contents (§9.14). One icon button rather than the pair of
-                   Simple/Full pills this used to be: the pills needed a row of their own, and a row of chrome
-                   is a poor trade for a preference set once and then left alone. The glyph shows the shape
-                   that is *in force* — flat rows, or rows that step in — and the tip names it and says what a
-                   click switches to, which is the one thing an icon-only control cannot say by itself. -->
-              <Button Grid.Column="1" Classes="rail" Theme="{StaticResource RailButton}" Width="26" Height="26"
-                      Command="{Binding Connections.ToggleSchemaTreeModeCommand}"
-                      ToolTip.Tip="{Binding Connections.SchemaTreeModeTip}">
-                <Panel>
-                  <controls:LineIcon Data="{StaticResource Icon.TreeFlat}" Width="20" Height="20"
-                                     IsVisible="{Binding Connections.SchemaTreeMode,
-                                                 Converter={StaticResource EnumToBool}, ConverterParameter=Simple}"/>
-                  <controls:LineIcon Data="{StaticResource Icon.TreeNested}" Width="20" Height="20"
-                                     IsVisible="{Binding Connections.SchemaTreeMode,
-                                                 Converter={StaticResource EnumToBool}, ConverterParameter=Full}"/>
-                </Panel>
+                         Foreground="{DynamicResource Text.Muted}" VerticalAlignment="Center"/>
+              <Button x:Name="ConnectionFilterButton" Grid.Column="1" Classes="outlined"
+                      Classes.on="{Binding Connections.IsConnectionFilterOpen}"
+                      Click="OnConnectionFilterButtonClick" ToolTip.Tip="Filter connections"
+                      AutomationProperties.Name="Filter connections">
+                <controls:LineIcon Data="{StaticResource Icon.Search}" Width="14" Height="14"/>
               </Button>
-              <Button Grid.Column="2" Classes="rail" Theme="{StaticResource RailButton}" Width="26" Height="26"
-                      Click="OnNewConnectionFolderClick" ToolTip.Tip="New folder">
-                <controls:LineIcon Data="{StaticResource Icon.Folder}" Width="20" Height="20"/>
+              <Button x:Name="ConnectionViewButton" Grid.Column="2" Classes="outlined"
+                      ToolTip.Tip="View: tree layout, new folder"
+                      AutomationProperties.Name="View options">
+                <!-- Three small rings, not zero-length strokes: those rendered under a pixel at 14px. -->
+                <controls:LineIcon Data="M3.8,12 a1.2,1.2 0 1 0 2.4,0 a1.2,1.2 0 1 0 -2.4,0 M10.8,12 a1.2,1.2 0 1 0 2.4,0 a1.2,1.2 0 1 0 -2.4,0 M17.8,12 a1.2,1.2 0 1 0 2.4,0 a1.2,1.2 0 1 0 -2.4,0"
+                                   Width="14" Height="14"/>
+                <Button.Flyout>
+                  <MenuFlyout Placement="BottomEdgeAlignedRight">
+                    <MenuItem Header="Simple layout" ToggleType="Radio" GroupName="treeShape"
+                              Command="{Binding Connections.SetSchemaTreeModeCommand}"
+                              CommandParameter="{x:Static ws:SchemaTreeMode.Simple}"
+                              IsChecked="{Binding Connections.SchemaTreeMode, Mode=OneWay,
+                                          Converter={StaticResource EnumToBool}, ConverterParameter=Simple}"
+                              ToolTip.Tip="Tables inline, with the rarer object kinds behind one bucket"/>
+                    <MenuItem Header="Full layout" ToggleType="Radio" GroupName="treeShape"
+                              Command="{Binding Connections.SetSchemaTreeModeCommand}"
+                              CommandParameter="{x:Static ws:SchemaTreeMode.Full}"
+                              IsChecked="{Binding Connections.SchemaTreeMode, Mode=OneWay,
+                                          Converter={StaticResource EnumToBool}, ConverterParameter=Full}"
+                              ToolTip.Tip="Schema first, then a group per kind inside it"/>
+                    <Separator/>
+                    <MenuItem Header="New folder…" Click="OnNewConnectionFolderClick"/>
+                  </MenuFlyout>
+                </Button.Flyout>
               </Button>
-              <Button Grid.Column="3" Content="＋" Padding="6,0" Click="OnAddConnectionClick"
-                      ToolTip.Tip="Add connection"/>
+              <Button x:Name="AddConnectionButton" Grid.Column="3" Classes="outlined" Click="OnAddConnectionClick"
+                      ToolTip.Tip="New connection" AutomationProperties.Name="New connection">
+                <controls:LineIcon Data="M12,5 v14 M5,12 h14" Width="14" Height="14"/>
+              </Button>
             </Grid>
 
             <!-- Narrows the panel to matching connections (name, host:port, database, user, environment).
                  Distinct from the type-ahead below and deliberately so: this box says which *servers* are on
                  screen, the type-ahead jumps between matches *inside* what is expanded. Substring, not fuzzy
                  — see ConnectionSearch. -->
-            <TextBox DockPanel.Dock="Top" Text="{Binding Connections.ConnectionFilter, Mode=TwoWay}"
+            <!-- Shown on demand (🔍 above); Esc closes it, and closing clears the filter. -->
+            <TextBox x:Name="ConnectionFilterBox" DockPanel.Dock="Top"
+                     Text="{Binding Connections.ConnectionFilter, Mode=TwoWay}"
+                     IsVisible="{Binding Connections.IsConnectionFilterOpen}"
+                     KeyDown="OnConnectionFilterKeyDown"
                      PlaceholderText="Filter name, host or environment…" Margin="0,0,0,6"/>
             <!-- Type-ahead fuzzy jump: letters/digits build a search, matches are tinted, Down/Up cycle
                  between them, Esc/Backspace unwind it (code-behind OnSchemaTreeTextInput/KeyDown).
@@ -79,6 +127,7 @@
                 <Button.Flyout>
                   <MenuFlyout Placement="Bottom">
                     <MenuItem Header="From DBeaver…" Click="OnImportConnectionsClick"/>
+                    <MenuItem Header="From a Bearing export file…" Click="OnImportConnectionsFileClick"/>
                     <!-- Dev builds only, and gated on the same profile check as the tree's context menu.
                          This is where a first run actually stands — the tree is empty, so the blank-space
                          menu that used to be this item's only home is the one thing nobody right-clicks. -->
@@ -107,24 +156,29 @@
                   <Separator/>
                   <MenuItem Header="Import connections">
                     <MenuItem Header="From DBeaver…" Click="OnImportConnectionsClick"/>
+                    <MenuItem Header="From a Bearing export file…" Click="OnImportConnectionsFileClick"/>
                     <!-- Dev builds only: a profile of its own starts with no connections, and this copies the
                          installed app's across so the tree can be driven against real servers. IsVisible is
                          bound to the profile check, so it cannot appear in an installation. -->
                     <MenuItem Header="From the installed Bearing…" Click="OnImportFromInstalledClick"
                               IsVisible="{Binding IsSeparateProfile}"/>
                   </MenuItem>
+                  <!-- Every connection in the project, folders included, without passwords: the way to carry
+                       them to another machine. -->
+                  <MenuItem Header="Export all connections…" Click="OnExportAllConnectionsClick"/>
                 </ContextMenu>
               </TreeView.ContextMenu>
               <TreeView.Styles>
                 <!-- Two-way bind each item's expansion to its node so children load lazily on first expand.
                      The row's environment wash lives here rather than in the template so it covers the whole
-                     header row — expander included — instead of stopping at the content (issue #45). Only
-                     server nodes carry a RowAccentColor; everything else washes to Transparent.
+                     header row — expander included — instead of stopping at the content (issue #45). 22%, the
+                     redesign's row tint (EnvironmentPalette.RowTint). Only server nodes carry a
+                     RowAccentColor; everything else washes to Transparent.
                      ReflectionBinding: a Style setter has no x:DataType and compiled bindings are on. -->
                 <Style Selector="TreeViewItem">
                   <Setter Property="IsExpanded" Value="{ReflectionBinding IsExpanded, Mode=TwoWay}"/>
                   <Setter Property="Background"
-                          Value="{ReflectionBinding RowAccentColor, Converter={StaticResource HexBrush}, ConverterParameter=0.16}"/>
+                          Value="{ReflectionBinding RowAccentColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=row}"/>
                 </Style>
                 <!-- The row being dragged fades, the way a cut item does: the "something is in flight, and
                      it's this" half of the drag feedback. -->
@@ -158,6 +212,7 @@
                         <MenuItem Header="New connection here…" Click="OnAddConnectionInFolderClick"/>
                         <MenuItem Header="New subfolder…" Click="OnNewConnectionSubfolderClick"/>
                         <MenuItem Header="Paste connection here" Click="OnPasteConnectionIntoFolderClick"/>
+                        <MenuItem Header="Export folder…" Click="OnExportConnectionFolderClick"/>
                         <Separator/>
                         <MenuItem Header="Rename" Click="OnRenameConnectionFolderClick"/>
                         <!-- Says what it does: the folder goes, the connections in it do not. Deleting a
@@ -212,7 +267,13 @@
                         <MenuItem Header="Duplicate" Click="OnDuplicateConnectionClick" IsVisible="{Binding IsServer}"/>
                         <MenuItem Header="Copy" Click="OnCopyConnectionClick" IsVisible="{Binding IsServer}"/>
                         <MenuItem Header="Move to root" Click="OnMoveConnectionToRoot" IsVisible="{Binding IsServer}"/>
+                        <MenuItem Header="Move to project…" Click="OnMoveConnectionToProjectClick" IsVisible="{Binding IsServer}"/>
+                        <MenuItem Header="Export…" Click="OnExportConnectionClick" IsVisible="{Binding IsServer}"/>
                         <MenuItem Header="Edit…" Click="OnEditServer" IsVisible="{Binding IsServer}"/>
+                        <!-- A saved password that has logged in here is not asked for again when it is refused;
+                             this is the way to replace it (ConnectionsViewModel.ReenterPasswordAsync). -->
+                        <MenuItem Header="Re-enter password…" Click="OnReenterPassword"
+                                  IsVisible="{Binding OffersPasswordReentry}"/>
                         <MenuItem Header="Refresh metadata" Click="OnRefreshServer" IsVisible="{Binding IsServer}"/>
                         <!-- "Which table is eating the disk" is the question a tree sorted by name cannot
                              answer (#76). On a database row, and only in the mode that has relation rows on
@@ -237,7 +298,7 @@
                         <MenuItem Header="Show definition" Click="OnShowDefinition" IsVisible="{Binding CanShowDefinition}"/>
                         <MenuItem Header="Copy name" Click="OnCopyNodeName"/>
                         <Separator IsVisible="{Binding IsServer}"/>
-                        <MenuItem Header="Delete" Click="OnDeleteServer" IsVisible="{Binding IsServer}"/>
+                        <MenuItem Header="Delete" Classes="danger" Click="OnDeleteServer" IsVisible="{Binding IsServer}"/>
                       </ContextMenu>
                     </DockPanel.ContextMenu>
                     <!-- Connection state for a server row, pinned to the panel's right edge — the same
@@ -387,7 +448,7 @@
                         <MenuItem Header="Open" Click="OnOpenScriptClick"/>
                         <MenuItem Header="Rename…" Click="OnRenameScriptClick"/>
                         <Separator/>
-                        <MenuItem Header="Delete…" Click="OnDeleteScriptClick"/>
+                        <MenuItem Header="Delete…" Classes="danger" Click="OnDeleteScriptClick"/>
                       </ContextMenu>
                     </StackPanel.ContextMenu>
                     <!-- Name, then the dim trailer in the remaining width: which database the script was last
@@ -477,7 +538,16 @@
             </Grid>
             <TextBox DockPanel.Dock="Top" Text="{Binding History.SearchText, Mode=TwoWay}"
                      PlaceholderText="Search history…" KeyDown="OnHistorySearchKeyDown" Margin="0,0,0,6"/>
-            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,6">
+            <!-- The connection the list is narrowed to. Asked of the log, not of the rows on screen, so a
+                 connection with nothing recent is still found. A row of its own: beside the search box it
+                 left neither room at the pane's default width. -->
+            <ComboBox x:Name="HistoryConnectionFilter" DockPanel.Dock="Top" Margin="0,0,0,6"
+                      HorizontalAlignment="Stretch" FontSize="{DynamicResource Font.Small}"
+                      ItemsSource="{Binding History.ConnectionOptions}"
+                      SelectedItem="{Binding History.SelectedConnection, Mode=TwoWay}"
+                      ToolTip.Tip="Show one connection's history"/>
+            <!-- Wraps: the pane can be narrower than the six pills. -->
+            <WrapPanel DockPanel.Dock="Top" Orientation="Horizontal" ItemSpacing="6" LineSpacing="4" Margin="0,0,0,6">
               <RadioButton Theme="{StaticResource PillToggle}" GroupName="histfilter" Content="All"
                            IsChecked="{Binding History.Filter, Converter={StaticResource EnumToBool}, ConverterParameter=All, Mode=TwoWay}"/>
               <RadioButton Theme="{StaticResource PillToggle}" GroupName="histfilter" Content="✓ ok"
@@ -488,7 +558,16 @@
               <RadioButton Theme="{StaticResource PillToggle}" GroupName="histfilter" Content="★ starred"
                            ToolTip.Tip="Starred queries — kept past history retention"
                            IsChecked="{Binding History.Filter, Converter={StaticResource EnumToBool}, ConverterParameter=Starred, Mode=TwoWay}"/>
-            </StackPanel>
+              <!-- How the list is captioned: a day each, or a connection each. -->
+              <TextBlock Text="group" FontSize="{DynamicResource Font.Small}" VerticalAlignment="Center"
+                         Foreground="{DynamicResource Text.Faint}" Margin="6,0,0,0"/>
+              <RadioButton x:Name="HistoryGroupByDay" Theme="{StaticResource PillToggle}" GroupName="histgroup" Content="day"
+                           ToolTip.Tip="Group history by day"
+                           IsChecked="{Binding History.Grouping, Converter={StaticResource EnumToBool}, ConverterParameter=Day, Mode=TwoWay}"/>
+              <RadioButton x:Name="HistoryGroupByConnection" Theme="{StaticResource PillToggle}" GroupName="histgroup" Content="connection"
+                           ToolTip.Tip="Group history by connection"
+                           IsChecked="{Binding History.Grouping, Converter={StaticResource EnumToBool}, ConverterParameter=Connection, Mode=TwoWay}"/>
+            </WrapPanel>
             <TextBlock DockPanel.Dock="Bottom" Text="{Binding History.Status}" FontSize="{DynamicResource Font.Small}"
                        Foreground="{DynamicResource Text.Faint}" Margin="2,4,2,0"/>
             <!-- List (fills) · drag splitter · query preview (resizable, hidden until a row is selected).
@@ -503,10 +582,16 @@
             <ScrollViewer Grid.Row="0">
               <ItemsControl ItemsSource="{Binding History.Groups}">
                 <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:HistoryDayGroup">
+                  <DataTemplate x:DataType="vm:HistoryGroup">
                     <StackPanel Margin="0,0,0,8">
-                      <TextBlock Text="{Binding Caption}" FontSize="{DynamicResource Font.Caption}" FontWeight="Bold"
-                                 Foreground="{DynamicResource Text.Faint}" Margin="2,2,2,3"/>
+                      <!-- A day, or a connection with its environment colour beside the name. -->
+                      <StackPanel Orientation="Horizontal" Margin="2,2,2,3">
+                        <Border Width="8" Height="8" CornerRadius="4" VerticalAlignment="Center" Margin="0,0,6,0"
+                                IsVisible="{Binding HasColor}"
+                                Background="{Binding Color, Converter={StaticResource HexBrush}}"/>
+                        <TextBlock Text="{Binding Caption}" FontSize="{DynamicResource Font.Caption}" FontWeight="Bold"
+                                   Foreground="{DynamicResource Text.Faint}"/>
+                      </StackPanel>
                       <!-- One SelectedRow, one ListBox per day: bound *one-way*, plus an explicit write from
                            the SelectionChanged handler. Two-way made the day-A list write its own
                            deselection back over the row just clicked in day B, collapsing the preview (#43);

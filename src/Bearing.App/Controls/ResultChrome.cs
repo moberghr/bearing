@@ -73,7 +73,7 @@ public static class ResultChrome
         return (hit, glyph);
     }
 
-    /// <summary>A 9px/700 tinted chip appended after a column name (teal PK, violet FK, mint jsonb) or used
+    /// <summary>A 9px/700 tinted chip appended after a column name (grey PK/FK, mint jsonb) or used
     /// as the inspector's type badge.</summary>
     public static Control Badge(string text, string colorKey)
         => new Border
@@ -147,10 +147,37 @@ public static class ResultChrome
 
     /// <summary><see cref="SubtleButton"/> with a drawn icon before its label.</summary>
     public static Button SubtleIconButton(string iconKey, string label, string tip)
+        => WithLeadingIcon(SubtleButton(label, tip), Icon(iconKey));
+
+    /// <summary><see cref="SubtleButton"/> led by <see cref="DownArrowIcon"/> — "all" and "Export".</summary>
+    public static Button SubtleDownArrowButton(string label, string tip)
+        => WithLeadingIcon(SubtleButton(label, tip), DownArrowIcon());
+
+    private static Button WithLeadingIcon(Button b, Control icon)
     {
-        var b = SubtleButton(label, tip);
-        if (b.Content is StackPanel tokens) tokens.Children.Insert(0, Icon(iconKey));
+        if (b.Content is StackPanel tokens) tokens.Children.Insert(0, icon);
         return b;
+    }
+
+    /// <summary>
+    /// <c>Icon.DownArrow</c> drawn 1:1 on its own 9×12 grid, stroked in its button's Foreground. Not through
+    /// <see cref="Icon"/>: that one assumes the 24×24 grid, and scaling a 9-wide arrow into a square box is how
+    /// the previous arrow ended up off-centre with its left edge clipped.
+    /// </summary>
+    public static Control DownArrowIcon()
+    {
+        var path = new Path
+        {
+            Data = Application.Current?.FindResource("Icon.DownArrow") as Geometry,
+            StrokeThickness = 1.3,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round,
+        };
+        path.Bind(Avalonia.Controls.Shapes.Shape.StrokeProperty, new Binding(nameof(Button.Foreground))
+        {
+            RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor) { AncestorType = typeof(Button) },
+        });
+        return new Panel { Width = 9, Height = 12, VerticalAlignment = VerticalAlignment.Center, Children = { path } };
     }
 
     /// <summary>A borderless text/glyph button used for inspector controls (copy, close, toggles) and the
@@ -458,7 +485,7 @@ public static class ResultChrome
         }
         if (viewMode is { } mode)
         {
-            actions.Children.Add(ViewToggle(mode, onPick));
+            actions.Children.Add(LayoutDropdown(mode, onPick, onShowInline: null));
         }
         if (onShowInPane is not null)
         {
@@ -502,55 +529,56 @@ public static class ResultChrome
         };
     }
 
-    /// <summary>The persistent dock header: a RESULTS label plus the segmented Stacked/Tabbed toggle.
-    /// <paramref name="onPick"/> fires only for a mode other than <paramref name="active"/>.</summary>
+    /// <summary>
+    /// The pane's actions (docs/redesign SPEC §3.7): the Layout dropdown and ✕, with a 10px gap. They end the
+    /// result's own meta row when there is one result — one toolbar row, not a RESULTS header above it — and a
+    /// slim <see cref="DockHeaderRow"/> when several sets share the pane.
+    /// </summary>
     /// <param name="onClose">Collapses the results pane. Null leaves the ✕ off entirely — a close button on a
     /// dock nothing can close is a dead control, and <see cref="ResultView"/> is used bare in tests.</param>
-    /// <param name="closeTip">The ✕'s tooltip, so the caller can name the gesture that does the same thing
-    /// (resolved from the live keymap rather than hardcoded, which is how the menu's dead entries happened).</param>
-    /// <param name="onShowInline">Switches to inline results. Null leaves the toggle off.</param>
-    public static Control DockHeader(
+    /// <param name="closeTip">The ✕'s tooltip, naming the gesture that does the same thing (live keymap).</param>
+    /// <param name="onShowInline">Switches to inline results; offered as the dropdown's third choice. Null
+    /// leaves it out.</param>
+    public static StackPanel DockActions(
         ResultsViewMode active, Action<ResultsViewMode> onPick,
         Action? onClose = null, string closeTip = "Close results", Action? onShowInline = null)
     {
-        var label = new TextBlock
-        {
-            Text = "RESULTS",
-            FontSize = Metric("Font.Small"),
-            FontWeight = FontWeight.Bold,
-            Foreground = Res("Text.Dim"),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-
-        var right = new StackPanel
+        var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 2,
+            Spacing = 10,
             VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
         };
-        right.Children.Add(ViewToggle(active, onPick));
-        if (onShowInline is not null)
-        {
-            var inline = GlyphIconButton(InlineGlyph, "Show results inline, under their statements", size: 12);
-            inline.Click += (_, _) => onShowInline();
-            right.Children.Add(inline);
-        }
+        actions.Children.Add(LayoutDropdown(active, onPick, onShowInline));
         if (onClose is not null)
         {
             var close = GlyphIconButton("M1.5,1.5 L11.5,11.5 M11.5,1.5 L1.5,11.5", closeTip, size: 11);
+            close.Padding = new Thickness(4, 4);
             close.Click += (_, _) => onClose();
-            right.Children.Add(close);
+            actions.Children.Add(close);
         }
+        return actions;
+    }
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(label, 0);
-        Grid.SetColumn(right, 1);
+    /// <summary>The pane's header when several result sets share it: their count, then <see cref="DockActions"/>.
+    /// Same surface as a meta row, so the two read as one toolbar family.</summary>
+    public static Control DockHeaderRow(string text, Control actions)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), MinHeight = MetaRowContentHeight };
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = Metric("Font.Body"),
+            Foreground = Res("Text.Dim"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(actions, 1);
         grid.Children.Add(label);
-        grid.Children.Add(right);
-
+        grid.Children.Add(actions);
         return new Border
         {
-            Background = Res("Bg.Window"),
+            Background = Res("Bg.Chrome"),
             BorderThickness = new Thickness(0, 0, 0, 1),
             BorderBrush = SeparatorBrush,
             Padding = new Thickness(10, 5),
@@ -558,44 +586,86 @@ public static class ResultChrome
         };
     }
 
-    /// <summary>Segmented Stacked/Tabbed control: the active segment is filled with the tile highlight.</summary>
-    private static Control ViewToggle(ResultsViewMode active, Action<ResultsViewMode> onPick)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(Segment("▤ Stacked", ResultsViewMode.Stacked, active, onPick));
-        row.Children.Add(Segment("▭ Tabbed", ResultsViewMode.Tabbed, active, onPick));
+    // Drawn layout glyphs (12×12): three bars; a page with a tab; the inline glyph above.
+    private const string StackedGlyph = "M1,2.5 H11 M1,6 H11 M1,9.5 H11";
+    private const string TabbedGlyph = "M1,3.5 H11 V11 H1 Z M1,3.5 V1 H5.5 V3.5";
 
-        return new Border
-        {
-            Background = Res("Bg.Window"),
-            BorderThickness = new Thickness(1),
-            BorderBrush = SeparatorBrush,
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(2),
-            Child = row,
-        };
-    }
-
-    private static Control Segment(string text, ResultsViewMode mode, ResultsViewMode active, Action<ResultsViewMode> onPick)
+    /// <summary>
+    /// The Layout dropdown (SPEC §3.7): the current layout's glyph and name, a chevron, and a menu of Stacked /
+    /// Tabbed (/ Inline). Replaces the segmented Stacked/Tabbed control. <paramref name="onPick"/> fires only for
+    /// a mode other than <paramref name="active"/>.
+    /// </summary>
+    public static Button LayoutDropdown(ResultsViewMode active, Action<ResultsViewMode> onPick, Action? onShowInline)
     {
-        var isActive = active == mode;
-        var tb = new TextBlock
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        content.Children.Add(Glyph(active == ResultsViewMode.Tabbed ? TabbedGlyph : StackedGlyph));
+        content.Children.Add(new TextBlock
         {
-            Text = text,
+            Text = active == ResultsViewMode.Tabbed ? "Tabbed" : "Stacked",
             FontSize = Metric("Font.Small"),
-            FontWeight = isActive ? FontWeight.SemiBold : FontWeight.Normal,
-            Foreground = isActive ? Res("Text.Primary") : Res("Text.Dim"),
+            Foreground = Res("Text.Code"),
             VerticalAlignment = VerticalAlignment.Center,
-        };
-        var seg = new Border
+        });
+        content.Children.Add(new Path
         {
-            Child = tb,
-            Background = isActive ? Res("Bg.TileActive") : Brushes.Transparent,
+            Data = Geometry.Parse("M1,1 L4,4 L7,1"),
+            Stroke = Res("Text.Dim"),
+            StrokeThickness = 1.3,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
+        menu.Items.Add(LayoutItem("Stacked", StackedGlyph, active == ResultsViewMode.Stacked,
+            () => { if (active != ResultsViewMode.Stacked) onPick(ResultsViewMode.Stacked); }));
+        menu.Items.Add(LayoutItem("Tabbed", TabbedGlyph, active == ResultsViewMode.Tabbed,
+            () => { if (active != ResultsViewMode.Tabbed) onPick(ResultsViewMode.Tabbed); }));
+        if (onShowInline is not null)
+            menu.Items.Add(LayoutItem("Inline", InlineGlyph, isChecked: false, onShowInline));
+
+        var button = new Button
+        {
+            Content = content,
+            Height = 24,
+            Padding = new Thickness(8, 0),
+            Background = Brushes.Transparent,
+            BorderBrush = Res("Border.Control"),
+            BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(9, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
             Cursor = new Cursor(StandardCursorType.Hand),
+            Flyout = menu,
         };
-        seg.PointerPressed += (_, _) => { if (!isActive) onPick(mode); };
-        return seg;
+        ToolTip.SetTip(button, onShowInline is null ? "Results layout: Stacked or Tabbed" : "Results layout: Stacked, Tabbed or Inline");
+        Avalonia.Automation.AutomationProperties.SetName(button, $"Results layout: {(active == ResultsViewMode.Tabbed ? "Tabbed" : "Stacked")}");
+        return button;
     }
+
+    private static MenuItem LayoutItem(string header, string glyph, bool isChecked, Action pick)
+    {
+        var item = new MenuItem
+        {
+            Header = header,
+            Icon = Glyph(glyph),
+            ToggleType = MenuItemToggleType.Radio,
+            GroupName = "resultsLayout",
+            IsChecked = isChecked,
+        };
+        item.Click += (_, _) => pick();
+        return item;
+    }
+
+    private static Path Glyph(string data) => new()
+    {
+        Data = Geometry.Parse(data),
+        Stroke = Res("Text.Dim"),
+        StrokeThickness = 1.2,
+        StrokeLineCap = PenLineCap.Round,
+        StrokeJoin = PenLineJoin.Round,
+        Width = 12,
+        Height = 12,
+        VerticalAlignment = VerticalAlignment.Center,
+    };
 }

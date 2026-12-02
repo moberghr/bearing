@@ -130,18 +130,21 @@ public class InlineRunPathTests
     /// <summary>The pane header's inline toggle: results that ran in the pane appear under their statement and
     /// the pane gets out of the way.</summary>
     [Fact]
-    public Task The_pane_headers_toggle_moves_the_results_inline() => _ui.Run(async () =>
+    public Task The_layout_dropdowns_inline_item_moves_the_results_inline() => _ui.Run(async () =>
     {
-        var (shell, editor, tab, pane) = await Demo(nameof(The_pane_headers_toggle_moves_the_results_inline),
+        var (shell, editor, tab, pane) = await Demo(nameof(The_layout_dropdowns_inline_item_moves_the_results_inline),
             ResultsPlacement.Pane, "select 1;\n");
         using var _ = shell;
         var before = tab.Results;
         await RunAll(shell);
         await WaitFor(shell, () => !ReferenceEquals(before, tab.Results));
 
-        var toggle = pane.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
-            .Single(b => Avalonia.Controls.ToolTip.GetTip(b) as string == "Show results inline, under their statements");
-        toggle.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        // The Layout dropdown at the end of the result's toolbar row (docs/redesign SPEC §3.7): its "Inline" item.
+        var layout = pane.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+            .Single(b => Avalonia.Controls.ToolTip.GetTip(b) as string == "Results layout: Stacked, Tabbed or Inline");
+        var inline = Assert.IsType<Avalonia.Controls.MenuFlyout>(layout.Flyout).Items
+            .OfType<Avalonia.Controls.MenuItem>().Single(i => i.Header as string == "Inline");
+        inline.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.MenuItem.ClickEvent));
         shell.Pump();
 
         Assert.Equal(ResultsPlacement.Inline, shell.Vm.SettingsService.Current.ResultsPlacement);

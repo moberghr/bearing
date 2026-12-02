@@ -235,7 +235,30 @@ public sealed partial class ExecutionViewModel : ObservableObject
         OnPropertyChanged(nameof(TransactionText));
         OnPropertyChanged(nameof(TransactionIsStale));
         OnPropertyChanged(nameof(TransactionTip));
+        OnPropertyChanged(nameof(TransactionBadge));
+        OnPropertyChanged(nameof(RollbackAccessibleName));
+        OnPropertyChanged(nameof(CommitAccessibleName));
     }
+
+    /// <summary>Screen-reader names for the connection bar's two buttons (docs/redesign SPEC §3.5 mockup):
+    /// "Roll back transaction, 3 pending statements". An aborted transaction says so instead of counting work
+    /// that can no longer be committed (see <see cref="TransactionText"/>).</summary>
+    public string RollbackAccessibleName => $"Roll back transaction{PendingSuffix}";
+
+    /// <inheritdoc cref="RollbackAccessibleName"/>
+    public string CommitAccessibleName => Transaction is { State: TransactionState.Aborted }
+        ? "Commit transaction, unavailable: a statement in it failed"
+        : $"Commit transaction{PendingSuffix}";
+
+    private string PendingSuffix => Transaction is { } t && t.State != TransactionState.Aborted
+        ? $", {t.StatementCount} pending statement{(t.StatementCount == 1 ? "" : "s")}"
+        : "";
+
+    /// <summary>The connection bar's count on the Commit button: statements waiting, or <c>!</c> for an aborted
+    /// transaction, which has nothing left to commit (see <see cref="TransactionText"/>).</summary>
+    public string TransactionBadge => Transaction is { } t
+        ? t.State == TransactionState.Aborted ? "!" : t.StatementCount.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        : "";
 
     // ---- the mode itself, flippable without opening the dialog (#131) -------------------------
 
@@ -275,7 +298,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
                 ? $"\nThis session only; {disk.Name} is saved as "
                   + (disk.ManualCommit ? "manual commit." : "auto-commit.")
                 : "";
-            return mode + overridden + "\nClick to switch.";
+            return mode + overridden;
         }
     }
 
@@ -312,6 +335,15 @@ public sealed partial class ExecutionViewModel : ObservableObject
         _ctx.SetStatus(manual
             ? $"{info.Name}: auto-commit — statements commit themselves."
             : $"{info.Name}: manual commit — a write now waits for Commit or Rollback.");
+    }
+
+    /// <summary>The connection bar's dropdown: put the selected tab's connection in <paramref name="manual"/>
+    /// mode. Choosing the mode already in force is a no-op; otherwise it is <see cref="ToggleCommitMode"/>, refusal
+    /// included.</summary>
+    public void SetCommitMode(bool manual)
+    {
+        if (SelectedConnection is { } info && CommitPolicy.IsManualCommit(info) == manual) return;
+        ToggleCommitMode();
     }
 
     /// <summary>Re-raise the pill's bindings. Called on a toggle, a selection change, and whenever the
@@ -422,6 +454,9 @@ public sealed partial class ExecutionViewModel : ObservableObject
     /// <summary>The Run button doubles as Cancel while the selected tab's query is in flight.</summary>
     public string RunButtonText => IsBusy ? "Cancel (Esc)" : "Run (Ctrl+Enter)";
 
+    /// <summary>The connection bar's Run label: the verb the click performs right now.</summary>
+    public string RunButtonLabel => IsBusy ? "Stop" : "Run";
+
     // Re-raise the façade properties when the selection changes, and re-subscribe to the newly selected
     // tab so its IsRunning transitions (start/finish/cancel) update the toolbar button live.
     private void OnSelectedTabChanged()
@@ -431,6 +466,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
         if (_watchedTab is not null) _watchedTab.PropertyChanged += OnWatchedTabChanged;
         OnPropertyChanged(nameof(IsBusy));
         OnPropertyChanged(nameof(RunButtonText));
+        OnPropertyChanged(nameof(RunButtonLabel));
         RefreshTransaction();
         RefreshCommitMode();   // a different tab can be on a different connection, and so a different mode
         SyncElapsedTimer();
@@ -445,6 +481,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
         {
             OnPropertyChanged(nameof(IsBusy));
             OnPropertyChanged(nameof(RunButtonText));
+            OnPropertyChanged(nameof(RunButtonLabel));
             // Both verbs are unavailable mid-statement (see CanCommit), so they move with the run.
             RefreshTransaction();
             SyncElapsedTimer();
@@ -590,16 +627,27 @@ public sealed partial class ExecutionViewModel : ObservableObject
             var fetchSql = FirstPageLimiter.TryAppendLimit(traits.Dialect, sql, PageSize + 1) ?? sql;
 
             // Prompt / Entra credentials can go stale (expired token, or a wrong password typed once): run,
-            // and on an auth failure refresh the credential and retry exactly once. A stored password that
-            // didn't change can't be helped by a retry, so it surfaces the error on the first pass.
+            // and on an auth failure refresh the credential and retry exactly once. A stored password (or none
+            // stored yet) is retried by asking — the answer is saved to the keychain once it works; with nobody to
+            // ask it can't be helped by a retry, so it surfaces the error on the first pass (CanRefresh).
+            // A saved password that has logged in here before is not asked for again (CanRefresh is false once it is
+            // verified): the first pass then surfaces the refusal, with the way to re-enter it. Accepted edge: when
+            // the keychain entry of a verified connection was removed outside Bearing, this is decided before the
+            // resolve that notices and forgets the record, so this run shows the passwordless refusal; the next
+            // attempt (or the Connect button, or the tree) asks.
             var canRefresh = CanRefreshCredential(info);
-            var outcome = await RunFetchAsync(info, tab, run, fetchSql, opensTransaction, scan.IsFullScan, final: !canRefresh, ct);
+            // Read before the attempt, so a failure another caller already refreshed for (the tree, the Connect
+            // button) retries with that answer rather than prompting a second time (AuthRetry).
+            var generation = _ctx.Credentials.Generation(info.Id);
+            var refusal = new AuthRefusal();
+            var outcome = await RunFetchAsync(info, tab, run, fetchSql, opensTransaction, scan.IsFullScan, final: !canRefresh, refusal, ct);
             if (outcome == RunOutcome.AuthFailed && canRefresh && !ct.IsCancellationRequested)
             {
-                _ctx.Credentials.Invalidate(info.Id);
+                // The server's own sentence rides to the prompt, so it says why it is asking (D4).
+                AuthRetry.Refresh(_ctx.Credentials, info, generation, refusal.Reason);
                 await _ctx.Sessions.EvictAsync(SessionKey.For(info));
                 RunStatus(tab, "Reauthenticating…");
-                await RunFetchAsync(info, tab, run, fetchSql, opensTransaction, scan.IsFullScan, final: true, ct);
+                await RunFetchAsync(info, tab, run, fetchSql, opensTransaction, scan.IsFullScan, final: true, refusal, ct);
             }
         }, "Query cancelled by user.", "Execution error");
     }
@@ -650,6 +698,13 @@ public sealed partial class ExecutionViewModel : ObservableObject
     }
 
     private enum RunOutcome { Success, AuthFailed, Failed }
+
+    /// <summary>What a non-final attempt that came back <see cref="RunOutcome.AuthFailed"/> was refused with —
+    /// scrubbed (<see cref="AuthRetry.ReasonOf(Exception)"/>), for the password prompt's reason. One per run.</summary>
+    private sealed class AuthRefusal
+    {
+        public string? Reason { get; set; }
+    }
 
     /// <summary>Per-count deadline (#112). Short on purpose: the dialog is waiting on it.</summary>
     private static readonly TimeSpan CountTimeout = TimeSpan.FromSeconds(2);
@@ -743,7 +798,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
     /// final attempt any error (auth included) is surfaced normally.</summary>
     private async Task<RunOutcome> RunFetchAsync(
         ConnectionInfo info, EditorTabViewModel tab, PreparedRun run, string fetchSql, bool opensTransaction,
-        bool fullScan, bool final, CancellationToken ct)
+        bool fullScan, bool final, AuthRefusal refusal, CancellationToken ct)
     {
         var sql = run.Sql;
         var wall = Stopwatch.StartNew();
@@ -753,9 +808,15 @@ public sealed partial class ExecutionViewModel : ObservableObject
         try { lease = await _ctx.Sessions.AcquireAsync(info, ct); }
         catch (ConnectionFailedException ex)
         {
-            if (!final && Classify(info, ex) == DbErrorKind.Authentication) return RunOutcome.AuthFailed;
+            if (!final && Classify(info, ex) == DbErrorKind.Authentication)
+            {
+                refusal.Reason = AuthRetry.ReasonOf(ex);
+                return RunOutcome.AuthFailed;
+            }
             _ctx.IsConnected = false;
-            RunFinished(tab, ex.Message);
+            // A verified saved password refused: say how to replace it, since nothing asked (D3).
+            RunFinished(tab, PasswordReentryText.Append(
+                ex.Message, Classify(info, ex) == DbErrorKind.Authentication && _ctx.Credentials.IsVerified(info)));
             return RunOutcome.Failed;
         }
 
@@ -792,7 +853,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
             {
                 // Streamed: each set's grid appears as its first rows arrive (BatchRunAssembler). Null means an
                 // authentication failure before anything showed — the caller refreshes and retries.
-                if (await StreamBatchAsync(info, tab, session, run, fetchSql, cap, schemaWarm, wall, final, ct)
+                if (await StreamBatchAsync(info, tab, session, run, fetchSql, cap, schemaWarm, wall, final, refusal, ct)
                     is not { } streamed)
                     return RunOutcome.AuthFailed;
                 results = streamed;
@@ -805,8 +866,11 @@ public sealed partial class ExecutionViewModel : ObservableObject
                 wall.Stop();
 
                 // Auth rejected on open (stale token) comes back as a QueryError; retry before binding/logging.
-                if (!final && !ct.IsCancellationRequested && IsAuthFailure(info, results))
+                if (!final && !ct.IsCancellationRequested && AuthFailure(info, results) is { } refused)
+                {
+                    refusal.Reason = refused;
                     return RunOutcome.AuthFailed;
+                }
 
                 // Ensure the snapshot is loaded so a first-page result resolves as editable. Only the first
                 // run per session waits (the snapshot is cached thereafter); best-effort so a schema-load
@@ -830,13 +894,29 @@ public sealed partial class ExecutionViewModel : ObservableObject
             var stopped = batch && results.Any(r => r.Truncated)
                 ? $" · stopped at {cap:N0} rows in a result (the Fetch all limit — raise it in Settings ▸ Results)"
                 : "";
-            RunFinished(tab, results.Any(r => !r.Success) ? summary : $"{info.Name} · {summary}{stopped}");
-            return results.Any(r => !r.Success) ? RunOutcome.Failed : RunOutcome.Success;
+            if (results.All(r => r.Success) && !ct.IsCancellationRequested)
+            {
+                // The run's total on the results' own toolbar row (SPEC §3.7), not only in the status message.
+                var done = $"Done · {ResultSetBuilder.FormatElapsed(wall.Elapsed.TotalMilliseconds)}";
+                foreach (var set in tab.Results) set.RunSummary = done;
+            }
+            // A verified saved password refused on open comes back in a result rather than as a connect failure
+            // (a pooled connection opening after the password changed on the server): the same hint, since
+            // nothing asked (D3).
+            var failedSummary = results.Any(r => !r.Success)
+                ? PasswordReentryText.Append(
+                    summary, _ctx.Credentials.IsVerified(info) && AuthFailure(info, results) is not null)
+                : null;
+            RunFinished(tab, failedSummary ?? $"{info.Name} · {summary}{stopped}");
+            return failedSummary is not null ? RunOutcome.Failed : RunOutcome.Success;
         }
     }
 
-    private bool IsAuthFailure(ConnectionInfo info, IReadOnlyList<QueryResult> results)
-        => results.Any(r => r.Error is { } e && Classify(info, e) == DbErrorKind.Authentication);
+    /// <summary>The scrubbed text of the first authentication failure among <paramref name="results"/>, or null
+    /// when there is none.</summary>
+    private string? AuthFailure(ConnectionInfo info, IReadOnlyList<QueryResult> results)
+        => results.Select(r => r.Error).FirstOrDefault(e => e is not null && Classify(info, e) == DbErrorKind.Authentication)
+            is { } error ? AuthRetry.ReasonOf(error.Message) : null;
 
     /// <summary>
     /// Run a batch with its sets shown as they are read (§5.8): each grid is published when its set begins and
@@ -851,7 +931,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
     /// </summary>
     private async Task<IReadOnlyList<QueryResult>?> StreamBatchAsync(
         ConnectionInfo info, EditorTabViewModel tab, ConnectionSession session, PreparedRun run, string fetchSql,
-        int cap, Task schemaWarm, Stopwatch wall, bool final, CancellationToken ct)
+        int cap, Task schemaWarm, Stopwatch wall, bool final, AuthRefusal refusal, CancellationToken ct)
     {
         var assembler = new BatchRunAssembler(
             run.Sql, ProviderTraits.For(info), SessionPolicy.IsReadOnly(info), run,
@@ -913,8 +993,11 @@ public sealed partial class ExecutionViewModel : ObservableObject
         results ??= [new QueryResult([], [], 0, wall.Elapsed, null,
             new QueryError("The server ended the batch without a result.", null, null), false)];
 
-        if (!final && assembler.Started == 0 && !ct.IsCancellationRequested && IsAuthFailure(info, results))
+        if (!final && assembler.Started == 0 && !ct.IsCancellationRequested && AuthFailure(info, results) is { } refused)
+        {
+            refusal.Reason = refused;
             return null;
+        }
 
         assembler.Complete(results, session.Snapshot);
         return results;

@@ -1,0 +1,126 @@
+<!-- Every popup menu — ContextMenu (XAML-declared, sidebar / activity / rail) and MenuFlyout (code-built:
+     results grid, editor, tabs, column header, project picker) — in Bearing's palette instead of Fluent's
+     neutral grey. One file, applied by type, so the dozen builders stay untouched and a new menu is styled
+     without asking.
+
+     Shape: a graphite card (Bg.Chrome) edged by a control-weight border with an 8px radius; compact rows at the UI type size, inset 4px with a rounded hover in the list-selection
+     tint; shortcuts and submenu chevrons recede to Text.Dim. Destructive items opt in with
+     Classes="danger".
+
+     Fluent sets per-state brushes on template parts from its ControlTheme; Application.Styles outrank a
+     ControlTheme, so these template selectors win without restyling the template. Brushes are tokens, so the
+     light scheme follows (Tokens.Light.axaml mutates them in place). Must load after FluentTheme. -->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <Styles.Resources>
+    <!-- The icon column: Fluent reserves 16px + a 12px gap on every row. Keep the column (ticks line up)
+         but tighten the gap. -->
+    <Thickness x:Key="MenuIconPresenterMargin">0,0,8,0</Thickness>
+    <Thickness x:Key="MenuInputGestureTextMargin">24,0,0,0</Thickness>
+    <Thickness x:Key="MenuFlyoutScrollerMargin">0</Thickness>
+    <x:Double x:Key="MenuFlyoutThemeMinHeight">0</x:Double>
+  </Styles.Resources>
+
+  <!-- The card. -->
+  <Style Selector="ContextMenu, MenuFlyoutPresenter">
+    <Setter Property="Background" Value="{DynamicResource Bg.Chrome}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Border.Control}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="8"/>
+    <Setter Property="Padding" Value="4"/>
+    <Setter Property="MinWidth" Value="180"/>
+    <Setter Property="MaxWidth" Value="420"/>
+  </Style>
+  <!-- Rows. -->
+  <Style Selector="ContextMenu MenuItem, MenuFlyoutPresenter MenuItem, MenuItem MenuItem">
+    <Setter Property="Padding" Value="8,4,8,4"/>
+    <Setter Property="MinHeight" Value="0"/>
+    <Setter Property="CornerRadius" Value="5"/>
+    <Setter Property="FontSize" Value="{DynamicResource Font.Body}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Text.Primary}"/>
+  </Style>
+  <Style Selector="ContextMenu MenuItem /template/ Border#PART_LayoutRoot,
+                   MenuFlyoutPresenter MenuItem /template/ Border#PART_LayoutRoot,
+                   MenuItem MenuItem /template/ Border#PART_LayoutRoot">
+    <Setter Property="CornerRadius" Value="5"/>
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="ContextMenu MenuItem /template/ ContentPresenter#PART_HeaderPresenter,
+                   MenuFlyoutPresenter MenuItem /template/ ContentPresenter#PART_HeaderPresenter,
+                   MenuItem MenuItem /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource Text.Primary}"/>
+  </Style>
+
+  <!-- Hover / keyboard highlight / open submenu: the list-selection tint, so a menu row and a tree row
+       answer the pointer the same way. -->
+  <Style Selector="MenuItem:pointerover /template/ Border#PART_LayoutRoot,
+                   MenuItem:selected /template/ Border#PART_LayoutRoot,
+                   MenuItem:open /template/ Border#PART_LayoutRoot,
+                   MenuItem:pressed /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource Bg.Select}"/>
+  </Style>
+  <Style Selector="MenuItem:pointerover /template/ ContentPresenter#PART_HeaderPresenter,
+                   MenuItem:selected /template/ ContentPresenter#PART_HeaderPresenter,
+                   MenuItem:pressed /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource Text.Primary}"/>
+  </Style>
+
+  <!-- Shortcut text and the submenu chevron recede. -->
+  <Style Selector="MenuItem /template/ TextBlock#PART_InputGestureText">
+    <Setter Property="Foreground" Value="{DynamicResource Text.Dim}"/>
+    <Setter Property="FontSize" Value="{DynamicResource Font.Small}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="MenuItem:pointerover /template/ TextBlock#PART_InputGestureText,
+                   MenuItem:selected /template/ TextBlock#PART_InputGestureText">
+    <Setter Property="Foreground" Value="{DynamicResource Text.Muted}"/>
+  </Style>
+  <Style Selector="MenuItem /template/ Path#PART_ChevronPath">
+    <Setter Property="Fill" Value="{DynamicResource Text.Dim}"/>
+    <Setter Property="Stroke" Value="{DynamicResource Text.Dim}"/>
+    <Setter Property="Width" Value="6"/>
+    <Setter Property="Height" Value="9"/>
+  </Style>
+  <Style Selector="MenuItem:pointerover /template/ Path#PART_ChevronPath,
+                   MenuItem:open /template/ Path#PART_ChevronPath">
+    <Setter Property="Fill" Value="{DynamicResource Text.Primary}"/>
+    <Setter Property="Stroke" Value="{DynamicResource Text.Primary}"/>
+  </Style>
+
+  <!-- Disabled: faint, no highlight. -->
+  <Style Selector="MenuItem:disabled /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource Text.Faint}"/>
+  </Style>
+  <Style Selector="MenuItem:disabled /template/ TextBlock#PART_InputGestureText">
+    <Setter Property="Foreground" Value="{DynamicResource Text.Faint}"/>
+  </Style>
+  <Style Selector="MenuItem:disabled /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+
+  <!-- Destructive actions (Delete rows, Terminate session, Delete connection…). -->
+  <Style Selector="MenuItem.danger /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource Error.Red}"/>
+  </Style>
+  <!-- Highlighted: the Commit badge's pair (dark red ground, light text), since red text on a red ground
+       does not read. -->
+  <Style Selector="MenuItem.danger:pointerover /template/ Border#PART_LayoutRoot,
+                   MenuItem.danger:selected /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource Badge.Danger.Bg}"/>
+  </Style>
+  <Style Selector="MenuItem.danger:pointerover /template/ ContentPresenter#PART_HeaderPresenter,
+                   MenuItem.danger:selected /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource Badge.Danger.Text}"/>
+  </Style>
+  <Style Selector="MenuItem.danger:disabled /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource Text.Faint}"/>
+  </Style>
+
+  <!-- Separators: a hairline inset from the card's edge. -->
+  <Style Selector="ContextMenu Separator, MenuFlyoutPresenter Separator, MenuItem Separator">
+    <Setter Property="Background" Value="{DynamicResource Border}"/>
+    <Setter Property="Height" Value="1"/>
+    <Setter Property="Margin" Value="6,4"/>
+  </Style>
+</Styles>

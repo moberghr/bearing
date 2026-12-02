@@ -151,6 +151,10 @@ public abstract partial class SchemaNodeViewModel : ObservableObject
     /// <summary>True only for the root server node (drives its context-menu items + double-tap).</summary>
     public virtual bool IsServer => false;
 
+    /// <summary>Whether the row's menu offers Re-enter password… — a server whose connection keeps a saved
+    /// password, on an engine that takes one. Every other row: no.</summary>
+    public virtual bool OffersPasswordReentry => false;
+
     /// <summary>True only for a connection folder (#80) — the one node type that is organisation rather
     /// than schema. Drives its own context-menu items and makes it a drop target.</summary>
     public virtual bool IsFolder => false;
@@ -179,6 +183,7 @@ public abstract partial class SchemaNodeViewModel : ObservableObject
     {
         Bearing.App.Connections.ConnectionState.Connected => "Connected",
         Bearing.App.Connections.ConnectionState.Connecting => "Connecting…",
+        Bearing.App.Connections.ConnectionState.Failed => "Connection failed",
         _ => "Not connected",
     };
 
@@ -237,7 +242,9 @@ public abstract partial class SchemaNodeViewModel : ObservableObject
             Children.Clear();
             // SchemaBrowser opens its own connections, so a connect-time failure here can quote a whole
             // connection string — redact before it reaches the tree (§1.1).
-            Children.Add(new MessageNodeViewModel("⚠", SafeErrorText.Of(ex)));
+            // A saved password that has worked here and was refused is not re-asked for: say where to go if it
+            // really changed, after the server's own sentence.
+            Children.Add(new MessageNodeViewModel("⚠", PasswordReentryText.For(ex, SafeErrorText.Of(ex))));
         }
         finally
         {
@@ -368,16 +375,27 @@ public sealed partial class ServerNodeViewModel : SchemaNodeViewModel
     private readonly ISchemaBrowser _browser;
 
     /// <param name="mode">Passed on to each database node; see <see cref="DatabaseNodeViewModel"/>.</param>
+    /// <param name="keepsSavedPassword">Whether a connection logs in with a saved password that can be
+    /// re-entered — <see cref="CredentialResolver.KeepsSavedPassword"/>, the resolver's own answer. Null = no
+    /// row offers Re-enter password… (tests that build nodes without a resolver).</param>
     public ServerNodeViewModel(
-        ConnectionInfo connection, ISchemaBrowser browser, Func<SchemaTreeMode>? mode = null)
+        ConnectionInfo connection, ISchemaBrowser browser, Func<SchemaTreeMode>? mode = null,
+        Func<ConnectionInfo, bool>? keepsSavedPassword = null)
         : base("⛁", connection.Name, RowDetail(connection), hasChildren: true)
     {
         Connection = connection;
         _browser = browser;
         _mode = mode;
+        _keepsSavedPassword = keepsSavedPassword ?? (_ => false);
     }
 
     private readonly Func<SchemaTreeMode>? _mode;
+    private readonly Func<ConnectionInfo, bool> _keepsSavedPassword;
+
+    /// <summary>A saved-password connection (stored or domain) on an engine that takes one: the connections a
+    /// refusal no longer re-asks for once their password has worked here, so the menu is the way to replace it.
+    /// DynamoDB (no password) and the Prompt kind (asked every session anyway) are not offered it.</summary>
+    public override bool OffersPasswordReentry => _keepsSavedPassword(Connection);
 
     public ConnectionInfo Connection { get; private set; }
 
@@ -394,6 +412,8 @@ public sealed partial class ServerNodeViewModel : SchemaNodeViewModel
         Title = edited.Name;
         Detail = RowDetail(edited);
         OnPropertyChanged(nameof(RowAccentColor));
+        // A credential-kind edit keeps the server, so the node — and its menu's answer must follow.
+        OnPropertyChanged(nameof(OffersPasswordReentry));
     }
 
     /// <summary>
@@ -425,7 +445,7 @@ public sealed partial class ServerNodeViewModel : SchemaNodeViewModel
 
     protected override async Task<IReadOnlyList<SchemaNodeViewModel>> LoadChildrenAsync()
     {
-        var databases = await _browser.GetDatabasesAsync(Connection, CancellationToken.None);
+        var databases = await _browser.GetDatabasesForUserAsync(Connection, CancellationToken.None);
         var children = databases
             .Select(db => (SchemaNodeViewModel)new DatabaseNodeViewModel(
                 Connection, db, isConnected: string.Equals(db, Connection.Database, StringComparison.Ordinal),
@@ -628,7 +648,7 @@ public sealed class DatabaseNodeViewModel : SchemaNodeViewModel
 
     protected override async Task<IReadOnlyList<SchemaNodeViewModel>> LoadChildrenAsync()
     {
-        var objects = await _browser.GetObjectsAsync(_connection, _database, CancellationToken.None);
+        var objects = await _browser.GetObjectsForUserAsync(_connection, _database, CancellationToken.None);
         _snapshot = objects.Snapshot;
         _snapshotForKinds = objects.Snapshot;
         _routines = objects.Routines;

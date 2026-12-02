@@ -76,6 +76,9 @@ public sealed class MySqlProvider : IDbProvider
 
     public DbErrorKind ClassifyException(Exception exception)
     {
+        // The typed number first, anywhere in the chain: the connect recipe wraps a refused login in an
+        // exception whose message quotes the server's sentence, and a scan of that outer message must not
+        // decide before the MySqlException inside it is read.
         for (var e = exception; e is not null; e = e.InnerException)
         {
             if (e is MySqlException my)
@@ -86,9 +89,23 @@ public sealed class MySqlProvider : IDbProvider
                     return kind;
                 }
             }
-            if (e.Message.Contains("Access denied for user", StringComparison.OrdinalIgnoreCase))
+        }
+
+        for (var e = exception; e is not null; e = e.InnerException)
+        {
+            var m = e.Message;
+            // 1862 / 1820 arriving untyped: the password must be changed on the server, which no connect can do.
+            if (m.Contains("password has expired", StringComparison.OrdinalIgnoreCase)
+                || m.Contains("must reset your password", StringComparison.OrdinalIgnoreCase))
             {
-                return DbErrorKind.Authentication;
+                return DbErrorKind.LoginBlocked;
+            }
+            if (m.Contains("Access denied for user", StringComparison.OrdinalIgnoreCase))
+            {
+                // 1044's sentence ("… to database 'x'") arriving untyped is still a privilege, not a password.
+                return m.Contains("to database", StringComparison.OrdinalIgnoreCase)
+                    ? DbErrorKind.LoginBlocked
+                    : DbErrorKind.Authentication;
             }
         }
         return DbErrorKind.Unknown;
@@ -100,10 +117,16 @@ public sealed class MySqlProvider : IDbProvider
         // "Query execution was interrupted" — KILL QUERY, which is how MySqlConnector cancels on Esc.
         1317 => DbErrorKind.Canceled,
 
-        // We were not let in and re-acquiring the credential may fix it: access denied (1045), denied to
-        // this database (1044), the socket-auth refusal (1698), an expired password (1862) and one that must
-        // be reset before anything else runs (1820). 1044 counts on the connect path only (see Classify).
-        1044 or 1045 or 1698 or 1820 or 1862 => DbErrorKind.Authentication,
+        // We were not let in and a different password may fix it: access denied (1045), and the socket-auth
+        // refusal (1698) — kept here because MariaDB's `unix_socket OR mysql_native_password` accepts a
+        // password for an account whose socket login was refused.
+        1045 or 1698 => DbErrorKind.Authentication,
+
+        // We were not let in and no password will change that: denied to this database (1044 — the login was
+        // fine, the account has no privilege there), an expired password (1862) and one that must be reset
+        // before anything else runs (1820) — a change on the server a connect cannot make. 1044 counts on the
+        // connect path only (see Classify).
+        1044 or 1820 or 1862 => DbErrorKind.LoginBlocked,
 
         // The statement's shape: a parse error (1064), a duplicate column name — what a join dies of
         // inside the count wrapper — (1060), and a statement the server will not run as written (1149).

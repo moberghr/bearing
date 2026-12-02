@@ -43,8 +43,10 @@ public partial class MainWindow : Window
     private bool _keymapWarningsShown;
     private HashSet<string> _navCommands = new();
     private HashSet<string> _navCommandsFromEditor = new();   // _navCommands without focus.editor
-    private readonly Bearing.App.Services.IDialogService _dialogs = new DialogService(); // owns dialog/picker construction
-    private bool _suppressProjectChange;   // guards the project combo during programmatic updates
+    // Dialog/picker construction: the view model's service when it has one (App passes the same stateless
+    // DialogService; a headless test passes its fake), else the window's own.
+    private readonly Bearing.App.Services.IDialogService _ownDialogs = new DialogService();
+    private Bearing.App.Services.IDialogService _dialogs => Vm?.Dialogs ?? _ownDialogs;
     private CompletionToastHost? _toasts;  // built once the window is open (its manager needs a top level)
     private bool _closeConfirmed;          // set once the quit-while-running prompt has been answered "yes"
 
@@ -186,11 +188,8 @@ public partial class MainWindow : Window
         // its own KeyDown — so handle them during the tunnel phase, before the editor sees them.
         Editor.AddHandler(KeyDownEvent, OnEditorKeyDown, RoutingStrategies.Tunnel);
 
-        // The server pill's selection has also been seen to go missing with nothing in the view-model
-        // having changed — most likely a container recycle or the window surface being re-realized across
-        // a suspend/resume. There is no event for that, so re-assert it whenever the window is activated:
-        // by the time it is being looked at, the pill is right again.
-        Activated += (_, _) => SyncConnectionPicker();
+        WireChrome();
+
         // Coming back from another editor is when its changes to an open script are most likely to be waiting.
         Activated += (_, _) => Vm?.CheckScriptsOnDisk();
     }
@@ -210,6 +209,9 @@ public partial class MainWindow : Window
         };
         Sidebar.ImportConnectionsRequested = () => _ = ImportFromDBeaverAsync();
         Sidebar.ImportFromInstalledRequested = () => _ = ImportFromInstalledAsync();
+        Sidebar.ImportConnectionsFileRequested = () => _ = ImportConnectionsFileAsync();
+        Sidebar.ExportConnectionsRequested = (folder, id) => _ = ExportConnectionsAsync(folder, id);
+        Sidebar.MoveConnectionToProjectRequested = OpenMoveConnectionToProjectPicker;
         Sidebar.EditorSyncRequested = LoadEditorFromSelectedTab;
         Sidebar.RunSelectedTabRequested = () =>
         {
@@ -285,8 +287,6 @@ public partial class MainWindow : Window
         Vm.Workspace.PropertyChanged += OnViewModelPropertyChanged;
         Vm.Connections.PropertyChanged -= OnViewModelPropertyChanged;
         Vm.Connections.PropertyChanged += OnViewModelPropertyChanged;
-        Vm.Connections.TabDatabases.CollectionChanged -= OnTabDatabasesChanged;
-        Vm.Connections.TabDatabases.CollectionChanged += OnTabDatabasesChanged;
         // Pinning moves a tab between the two rows without changing which tab is selected, so the strips have
         // to be re-told even though the selection did not move (#67) — otherwise the row that lost the tab
         // keeps showing it selected.
@@ -296,10 +296,6 @@ public partial class MainWindow : Window
         Vm.Workspace.UnpinnedTabs.CollectionChanged += OnTabRowsChanged;
         Vm.ScriptReloaded -= OnScriptReloaded;
         Vm.ScriptReloaded += OnScriptReloaded;
-        // A Clear() + N adds rebuild (RefreshConnections, on every connection save/delete) drops the
-        // server pill's rendered selection; re-select once it has settled.
-        Vm.Connections.Connections.CollectionChanged -= OnConnectionsListChanged;
-        Vm.Connections.Connections.CollectionChanged += OnConnectionsListChanged;
         // A run that finishes on a tab the user isn't looking at can't use the status bar (that describes
         // the tab on screen), so it toasts instead — the only notification sink in the app.
         Vm.Execution.BackgroundCompleted -= OnBackgroundCompleted;
@@ -313,9 +309,6 @@ public partial class MainWindow : Window
         ResultsView.InspectorFontSizeChanged = size =>
             Vm?.SettingsService.Update(s => s with { InspectorFontSize = (int)size });
         LoadEditorFromSelectedTab();
-        SyncProjectCombo();
-        SyncDbPicker();
-        SyncConnectionPicker();
         App.SetConnectionAccent(Vm.Connections.ActiveConnectionColor); // seed the accent for the initial tab
         _tabs.Sync(Vm.Workspace.Tabs);
         if (Vm.Workspace.SelectedTab is { } seedTab) _tabs.Promote(seedTab);
@@ -328,24 +321,6 @@ public partial class MainWindow : Window
                 ? _keymapWarnings[0]
                 : $"{_keymapWarnings.Count} keybinding issues — {_keymapWarnings[0]}";
         }
-    }
-
-    // NEVER assign the picker's selection from inside this notification. The ComboBox's own
-    // ItemsSourceView subscribes to TabDatabases after this handler does, so mid-notification it still
-    // reports the pre-change items while the backing list is already mutated: assigning SelectedItem then
-    // resolves a stale index and blows up enumerating the selection (ArgumentOutOfRangeException out of
-    // SelectionModel). Post instead — one sync once the whole rebuild (Clear + N adds) has settled.
-    private bool _dbSyncQueued;
-
-    private void OnTabDatabasesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
-    {
-        if (_dbSyncQueued) return;
-        _dbSyncQueued = true;
-        Dispatcher.UIThread.Post(() =>
-        {
-            _dbSyncQueued = false;
-            SyncDbPicker();
-        });
     }
 
     /// <summary>Build the notification sink as soon as the window is on screen (its manager attaches to the
@@ -435,18 +410,12 @@ public partial class MainWindow : Window
         }
         else if (e.PropertyName == nameof(ConnectionsViewModel.ActiveConnectionColor))
             App.SetConnectionAccent(Vm?.Connections.ActiveConnectionColor); // recolor tab accent, dots, results, status line
-        else if (e.PropertyName == nameof(ConnectionsViewModel.SelectedTabDatabase))
-            SyncDbPicker();
-        else if (e.PropertyName == nameof(ConnectionsViewModel.SelectedTabConnection))
-            QueueConnectionPickerSync();
         else if (e.PropertyName == nameof(ShellViewModel.ResultsViewMode))
         {
             var mode = Vm?.ResultsViewMode ?? Bearing.Core.Workspace.ResultsViewMode.Stacked;
             ResultsView.ViewMode = mode;
             _inline.ForEachZoneView(view => view.ViewMode = mode);   // one setting, every view on every tab
         }
-        else if (e.PropertyName is nameof(ShellViewModel.Title) or nameof(ShellViewModel.ProjectDirectory))
-            SyncProjectCombo();
         else if (e.PropertyName == nameof(ShellViewModel.EditorFontSize))
             _zoom.Refresh();   // settings changed the base size; keep the selected tab's zoom on top of it
         else if (e.PropertyName == nameof(ShellViewModel.InspectorFontSize))
@@ -550,11 +519,4 @@ public partial class MainWindow : Window
         if (ReferenceEquals(tab, Vm?.Workspace.SelectedTab)) LoadEditorBuffer(tab);
     }
 
-    private void SyncProjectCombo()
-    {
-        if (Vm?.ProjectDirectory is not { } dir) return;
-        _suppressProjectChange = true;
-        ProjectCombo.SelectedItem = Vm.RecentProjects.FirstOrDefault(r => r.Directory == dir);
-        _suppressProjectChange = false;
-    }
 }

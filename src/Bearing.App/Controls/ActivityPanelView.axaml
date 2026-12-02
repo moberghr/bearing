@@ -83,7 +83,7 @@
           <ContextMenu>
             <MenuItem Header="Cancel statement" Click="OnCancelClick"
                       ToolTip.Tip="Stop what this backend is running; the session stays open"/>
-            <MenuItem Header="Terminate session…" Click="OnTerminateClick"
+            <MenuItem Header="Terminate session…" Classes="danger" Click="OnTerminateClick"
                       ToolTip.Tip="Disconnect this backend entirely"/>
           </ContextMenu>
         </ListBox.ContextMenu>
