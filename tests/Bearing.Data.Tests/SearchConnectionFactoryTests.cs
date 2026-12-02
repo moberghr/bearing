@@ -1366,6 +1366,14 @@ public class SearchConnectionFactoryTests
                 }
 
                 var request = await ReadRequestAsync(stream, prefix, overTls, timeout.Token);
+                if (request.Raw.Length == 0)
+                {
+                    // The peer hung up without sending a byte: a connection, not a request. This is what a
+                    // client that rejects the certificate looks like from here on OpenSSL and macOS, where the
+                    // server's side of the handshake completes before the client has judged it (on Windows the
+                    // handshake itself fails and this line is never reached).
+                    return;
+                }
                 _requests.Enqueue(request);
                 if (_respond(request) is not { } canned)
                 {
