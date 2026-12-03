@@ -57,10 +57,32 @@ internal static class Program
         // ScriptOpenChannel). Not for a demo, which never takes real files (§9.7). Nothing answering is the
         // ordinary case — the app is not open — and then this process becomes the window.
         if (!Bearing.Demo.DemoMode.Requested(args)
-            && Bearing.App.Workspace.StartupScripts.From(args) is { Count: > 0 } scripts
-            && ScriptOpenChannel.TrySendAsync(scripts).GetAwaiter().GetResult())
+            && Bearing.App.Workspace.StartupScripts.Request(args) is { Paths.Count: > 0 } request)
         {
-            return;
+            // Malformed connection options (the `bearing` command never sends these): the scripts open with no
+            // connection. The pipe carries no such note, so an open window would open them without saying why —
+            // say it here, where whoever typed the launch can see it. A cold launch says it in the status line.
+            if (request.Problem is { } problem)
+                Console.Error.WriteLine($"Opening the scripts with no connection: {problem}");
+
+            switch (ScriptOpenChannel.SendAsync(request).GetAwaiter().GetResult())
+            {
+                case ScriptOpenChannel.Delivery.Accepted:
+                    return;
+
+                // An open window that would not take a request naming a connection — older than this one, or
+                // busy. Becoming a second window on the same project is the race the channel exists to prevent,
+                // so say so and stop (the `bearing` command says the same before it ever gets here).
+                case ScriptOpenChannel.Delivery.NotAccepted when request.NamesTarget:
+                    Console.Error.WriteLine(
+                        "A Bearing window is open but did not take the scripts with --connection/--database — it may "
+                        + "be an older version, or busy. Try again, restart Bearing, or open them without those options.");
+                    return;
+
+                case ScriptOpenChannel.Delivery.Unsendable when request.NamesTarget:
+                    Console.Error.WriteLine("A connection or database name cannot contain a line break.");
+                    return;
+            }
         }
 
         // This process is about to become the window. Inside the AppImage, started from a shell, that would
@@ -108,9 +130,8 @@ internal static class Program
     }
 
     /// <summary>The arguments with each script made absolute against this process's directory; everything
-    /// else (<c>--demo</c>) as it was.</summary>
-    private static string[] AbsoluteScripts(string[] args)
-        => args.Select(a => Bearing.App.Workspace.StartupScripts.From([a]) is [var path] ? path : a).ToArray();
+    /// else (<c>--demo</c>, a <c>--connection</c> name) as it was.</summary>
+    private static string[] AbsoluteScripts(string[] args) => ScriptOpenRequest.WithAbsoluteScripts(args);
 
     /// <summary>
     /// What an install or an update has to put right, in order. Both callbacks do the same work: an update

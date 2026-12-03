@@ -283,7 +283,7 @@ public partial class App : Application
 
             // Scripts named on the command line (`bearing file.sql` with no window open). Not in a demo: a demo
             // opens its own throwaway project, and a real file has no business in it (§9.7).
-            var scripts = _demo is null ? StartupScripts.From(desktop.Args) : Array.Empty<string>();
+            var scripts = _demo is null ? StartupScripts.Request(desktop.Args) : new ScriptOpenRequest([]);
             // The listener goes with the window: a request arriving during shutdown has nowhere to land.
             window.Closed += (_, _) => StopScriptChannel();
 
@@ -296,7 +296,7 @@ public partial class App : Application
     }
 
     private static async Task InitializeAsync(
-        ShellViewModel vm, Settings.SettingsService settings, Window window, IReadOnlyList<string> scripts)
+        ShellViewModel vm, Settings.SettingsService settings, Window window, ScriptOpenRequest scripts)
     {
         // One-time cleanup of the removed on-disk secret fallback. Off the UI thread with the rest of startup;
         // it is best-effort and never blocks the app (§5.2).
@@ -334,20 +334,20 @@ public partial class App : Application
 
         // After the project, so they land in it: the last one used, which is what a cold `bearing file.sql`
         // promises.
-        if (scripts.Count > 0) await vm.OpenScriptFilesAsync(scripts);
+        if (scripts.Paths.Count > 0) await vm.OpenScriptFilesAsync(scripts);
 
         // Only now, for the same reason — a request that arrived before a project was open would have no
         // project to open into. A later `bearing file.sql` comes here instead of starting a second window,
         // whose session.json would race this one's (see ScriptOpenChannel).
-        _scriptChannel = ScriptOpenChannel.Listen(paths => Dispatcher.UIThread.Post(() =>
-            CrashReporter.Observe(OpenFromCommandAsync(vm, window, paths), "open script from command")));
+        _scriptChannel = ScriptOpenChannel.Listen(request => Dispatcher.UIThread.Post(() =>
+            CrashReporter.Observe(OpenFromCommandAsync(vm, window, request), "open script from command")));
     }
 
     /// <summary>The window's half of <c>bearing file.sql</c>: open the files, then come forward — the person
     /// who typed the command is looking at a terminal, not at us.</summary>
-    private static async Task OpenFromCommandAsync(ShellViewModel vm, Window window, IReadOnlyList<string> paths)
+    private static async Task OpenFromCommandAsync(ShellViewModel vm, Window window, ScriptOpenRequest request)
     {
-        await vm.OpenScriptFilesAsync(paths);
+        await vm.OpenScriptFilesAsync(request);
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
     }

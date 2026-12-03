@@ -1,0 +1,137 @@
+{
+  "slug": "open-script-with-connection",
+  "date": "2026-12-02",
+  "scope": "feature",
+  "change_manifest": [
+    {
+      "path": "src/Bearing.Persistence/ScriptOpenRequest.cs",
+      "action": "create",
+      "purpose": "request record + launch-argument encoding",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Persistence/ScriptOpenChannel.cs",
+      "action": "modify",
+      "purpose": "v2 message, SendAsync outcome, listener takes requests",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Cli/CliParser.cs",
+      "action": "modify",
+      "purpose": "--connection/--database",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Cli/AppLauncher.cs",
+      "action": "modify",
+      "purpose": "OpenAsync(ScriptOpenRequest), NotAccepted handling",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Cli/CliRunner.cs",
+      "action": "modify",
+      "purpose": "pass the request",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Cli/Commands.cs",
+      "action": "modify",
+      "purpose": "help",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Desktop/Program.cs",
+      "action": "modify",
+      "purpose": "send/parse the request",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Updates/AppImageCommand.cs",
+      "action": "modify",
+      "purpose": "do not forward the open shape with options",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/Workspace/StartupScripts.cs",
+      "action": "modify",
+      "purpose": "parse to a request",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/Workspace/ExternalScripts.cs",
+      "action": "modify",
+      "purpose": "assign connection/database, status",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/Connections/ConnectionNames.cs",
+      "action": "modify",
+      "purpose": "pure Resolve: name -> connection",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/ViewModels/ShellViewModel.Projects.cs",
+      "action": "modify",
+      "purpose": "delegating overload",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/App.axaml.cs",
+      "action": "modify",
+      "purpose": "listener/startup take the request",
+      "mechanical": false
+    },
+    {
+      "path": "docs/CLI.md",
+      "action": "modify",
+      "purpose": "document opening scripts",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Cli.Tests/CliTests.cs",
+      "action": "modify",
+      "purpose": "parser + runner cases",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Cli.Tests/Fakes.cs",
+      "action": "modify",
+      "purpose": "fake launcher takes request",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Persistence.Tests/ScriptOpenChannelTests.cs",
+      "action": "modify",
+      "purpose": "round trip, old-window refusal",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Persistence.Tests/ScriptOpenRequestTests.cs",
+      "action": "create",
+      "purpose": "argument encoding",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.App.Tests/ExternalScriptTests.cs",
+      "action": "modify",
+      "purpose": "connection/database assignment",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Updates.Tests/AppImageCommandTests.cs",
+      "action": "modify",
+      "purpose": "open shape with options not forwarded",
+      "mechanical": false
+    }
+  ],
+  "public_contracts": [
+    "bearing <file.sql> --connection <name> [--database <db>]",
+    "ScriptOpenChannel v2 message",
+    "bearing-app --connection/--database"
+  ],
+  "security_impact": "low",
+  "out_of_scope": [
+    "reassigning already-open tabs",
+    "validating the database by connecting"
+  ]
+}

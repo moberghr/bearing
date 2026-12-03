@@ -118,6 +118,243 @@ public class ExternalScriptTests : IDisposable
         Assert.Contains("no such file", vm.StatusText);
     }
 
+    // ---- opening on a named connection (`--connection`, `--database`) ---------------------------------
+
+    private static async Task<ConnectionInfo> AddAsync(ShellViewModel vm, string name, string database = "app")
+    {
+        var conn = new ConnectionInfo { Id = Guid.NewGuid(), Name = name, ProviderId = "postgres", Database = database };
+        await vm.Connections.AddOrUpdateConnectionAsync(conn, "pw");
+        return conn;
+    }
+
+    private static string Hint(string file, string project, string target = "", string note = "")
+        => $"Opened {Path.GetFileName(file)} from {Path.GetDirectoryName(file)} — it runs against '{project}'{target}."
+           + $"{note} Its tab menu copies it into this project or moves it to another.";
+
+    /// <summary>`bearing a.sql` with no options is exactly what it was before the options existed: the project's
+    /// default connection, and the same status line, word for word.</summary>
+    [Fact]
+    public async Task Without_options_opening_is_unchanged()
+    {
+        var vm = NewVm();
+        var a = await SeedAsync(vm, Dir("a"), "a");
+        await AddAsync(vm, "reporting", database: "warehouse");
+        var file = Outside("one.sql", "select 1");
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([file]));
+
+        var tab = vm.Workspace.SelectedTab!;
+        Assert.Equal(a.Id, tab.ConnectionId);
+        Assert.Equal("app", tab.DatabaseName);
+        Assert.Equal(Hint(file, "a"), vm.StatusText);
+    }
+
+    [Fact]
+    public async Task A_named_connection_is_set_on_each_new_tab_by_name_without_connecting()
+    {
+        var provider = new FakeProvider();
+        var vm = NewVm(provider);
+        var a = await SeedAsync(vm, Dir("a"), "a");
+        var reporting = await AddAsync(vm, "Reporting", database: "warehouse");
+        var one = Outside("one.sql", "select 1");
+        var two = Outside("two.sql", "select 2");
+        var factoriesBefore = provider.FactoriesCreated;
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([one, two], "reporting"));   // case is ignored
+
+        var tabs = vm.Workspace.Tabs.Where(t => t.ScriptPath == one || t.ScriptPath == two).ToList();
+        Assert.Equal(2, tabs.Count);
+        Assert.All(tabs, t => Assert.Equal(reporting.Id, t.ConnectionId));
+        Assert.All(tabs, t => Assert.Equal("warehouse", t.DatabaseName));   // the connection's own database
+        Assert.NotEqual(a.Id, reporting.Id);
+        Assert.Equal(factoriesBefore, provider.FactoriesCreated);            // assigned, never connected
+        // The per-file hint is kept, and names what was set.
+        Assert.Equal(Hint(two, "a", " on Reporting › warehouse"), vm.StatusText);
+    }
+
+    [Fact]
+    public async Task A_named_database_is_set_and_said_to_be_unchecked()
+    {
+        var provider = new FakeProvider();
+        var vm = NewVm(provider);
+        await SeedAsync(vm, Dir("a"), "a");
+        var reporting = await AddAsync(vm, "reporting");
+        var file = Outside("one.sql", "select 1");
+        var factoriesBefore = provider.FactoriesCreated;
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([file], "reporting", "analytics"));
+
+        var tab = vm.Workspace.SelectedTab!;
+        Assert.Equal(reporting.Id, tab.ConnectionId);
+        Assert.Equal("analytics", tab.DatabaseName);
+        Assert.Equal(factoriesBefore, provider.FactoriesCreated);
+        Assert.Equal(Hint(file, "a", " on reporting › analytics", " The database is checked when the tab first runs."),
+                     vm.StatusText);
+    }
+
+    /// <summary>`--database` alone goes on the connection the tab gets anyway — the project's default.</summary>
+    [Fact]
+    public async Task A_database_alone_is_set_on_the_projects_default_connection()
+    {
+        var provider = new FakeProvider();
+        var vm = NewVm(provider);
+        var a = await SeedAsync(vm, Dir("a"), "a");
+        var file = Outside("one.sql", "select 1");
+        var factoriesBefore = provider.FactoriesCreated;
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([file], null, "staging"));
+
+        var tab = vm.Workspace.SelectedTab!;
+        Assert.Equal(a.Id, tab.ConnectionId);
+        Assert.Equal("staging", tab.DatabaseName);
+        Assert.Equal(factoriesBefore, provider.FactoriesCreated);
+        Assert.Equal(Hint(file, "a", " on a › staging", " The database is checked when the tab first runs."),
+                     vm.StatusText);
+    }
+
+    [Fact]
+    public async Task A_database_alone_with_no_connection_to_go_on_still_opens_the_script_and_says_so()
+    {
+        var vm = NewVm();
+        await vm.OpenProjectAsync(Dir("empty"));   // a project with no connections, so no default
+        var file = Outside("one.sql", "select 1");
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([file], null, "staging"));
+
+        var tab = vm.Workspace.SelectedTab!;
+        Assert.Equal(file, tab.ScriptPath);
+        Assert.Null(tab.ConnectionId);
+        Assert.NotEqual("staging", tab.DatabaseName);
+        Assert.Contains("database staging was not set: the tab has no connection to apply it to", vm.StatusText);
+    }
+
+    [Fact]
+    public async Task An_unknown_name_still_opens_the_script_and_says_why_the_tab_was_not_set()
+    {
+        var vm = NewVm();
+        var a = await SeedAsync(vm, Dir("a"), "a");
+        var file = Outside("one.sql", "select 1");
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([file], "nope", "db"));
+
+        var tab = vm.Workspace.SelectedTab!;
+        Assert.Equal(file, tab.ScriptPath);
+        Assert.Equal(a.Id, tab.ConnectionId);                      // what any new tab gets, not "nope"
+        Assert.NotEqual("db", tab.DatabaseName);                   // asked for on "nope", not on the default
+        Assert.Equal(Hint(file, "a", ", but its connection was not set: there is no connection called 'nope' in 'a'"),
+                     vm.StatusText);
+    }
+
+    [Fact]
+    public async Task Two_connections_with_the_name_are_an_ambiguity_never_a_pick()
+    {
+        var vm = NewVm();
+        var a = await SeedAsync(vm, Dir("a"), "a");
+        var first = await AddAsync(vm, "prod");
+        var second = await AddAsync(vm, "PROD");
+        var file = Outside("one.sql", "select 1");
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([file], "prod"));
+
+        var tab = vm.Workspace.SelectedTab!;
+        Assert.Equal(file, tab.ScriptPath);
+        Assert.NotEqual(first.Id, tab.ConnectionId);
+        Assert.NotEqual(second.Id, tab.ConnectionId);
+        Assert.Equal(a.Id, tab.ConnectionId);
+        Assert.Contains("'prod' matches more than one connection in 'a'", vm.StatusText);
+    }
+
+    /// <summary>Only connections of the project the scripts open in: another open project's of that name is
+    /// not this one's.</summary>
+    [Fact]
+    public async Task The_name_is_looked_up_in_the_project_on_screen_only()
+    {
+        var vm = NewVm();
+        await SeedAsync(vm, Dir("b"), "b");
+        await AddAsync(vm, "elsewhere");
+        var a = await SeedAsync(vm, Dir("a"), "a");
+        var file = Outside("one.sql", "select 1");
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([file], "elsewhere"));
+
+        Assert.Equal(a.Id, vm.Workspace.SelectedTab!.ConnectionId);
+        Assert.Contains("no connection called 'elsewhere' in 'a'", vm.StatusText);
+    }
+
+    [Fact]
+    public async Task A_script_already_open_keeps_its_tab_and_its_connection()
+    {
+        var vm = NewVm();
+        var a = await SeedAsync(vm, Dir("a"), "a");
+        await AddAsync(vm, "reporting");
+        var file = Outside("one.sql", "select 1");
+        await vm.OpenScriptFilesAsync([file]);
+        var tab = vm.Workspace.SelectedTab!;
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([file], "reporting"));
+
+        Assert.Same(tab, vm.Workspace.SelectedTab);
+        Assert.Equal(a.Id, tab.ConnectionId);
+        Assert.Equal("one.sql is already open. Its tab kept its connection.", vm.StatusText);
+    }
+
+    /// <summary>
+    /// A later file already open in another project brings that project on screen part-way through. The tab
+    /// opened before it belongs to the first project and gets that project's connection of the name — never
+    /// the id of the one now on screen. Found by review.
+    /// </summary>
+    [Fact]
+    public async Task Each_new_tab_takes_the_connection_of_its_own_project_when_the_project_changes_mid_request()
+    {
+        var vm = NewVm();
+        await SeedAsync(vm, Dir("b"), "b");
+        var prodB = await AddAsync(vm, "prod");
+        var parked = Outside("parked.sql", "select 1");
+        await vm.OpenScriptFilesAsync([parked]);
+        await SeedAsync(vm, Dir("a"), "a");
+        var prodA = await AddAsync(vm, "prod");
+        var fresh = Outside("fresh.sql", "select 2");
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([fresh, parked], "prod"));
+
+        Assert.Equal(Path.GetFullPath(Dir("b")), vm.ProjectDirectory);          // the parked file's project came back
+        var freshTab = vm.Workspace.AllTabs.Single(t => t.ScriptPath == fresh);
+        Assert.Equal(Path.GetFullPath(Dir("a")), freshTab.ProjectDirectory);
+        Assert.Equal(prodA.Id, freshTab.ConnectionId);
+        Assert.NotEqual(prodB.Id, freshTab.ConnectionId);
+        Assert.Equal("parked.sql is already open. Its tab kept its connection.", vm.StatusText);
+    }
+
+    /// <summary>Each file's line replaces the one before, so with options a file that could not be opened is
+    /// still named on the last line. Found by review.</summary>
+    [Fact]
+    public async Task A_file_that_could_not_be_opened_is_still_named_after_the_connection_is_set()
+    {
+        var vm = NewVm();
+        await SeedAsync(vm, Dir("a"), "a");
+        await AddAsync(vm, "reporting");
+        var file = Outside("one.sql", "select 1");
+        var missing = Path.Combine(_root, "missing.sql");
+
+        await vm.OpenScriptFilesAsync(new ScriptOpenRequest([missing, file], "reporting"));
+
+        Assert.Equal(Hint(file, "a", " on reporting › app") + $" Could not open {missing}: no such file.", vm.StatusText);
+    }
+
+    [Fact]
+    public async Task A_malformed_launch_request_opens_the_script_and_says_why_nothing_was_set()
+    {
+        var vm = NewVm();
+        var a = await SeedAsync(vm, Dir("a"), "a");
+        var file = Outside("one.sql", "select 1");
+
+        await vm.OpenScriptFilesAsync(StartupScripts.Request([file, "--database", ""]));
+
+        Assert.Equal(file, vm.Workspace.SelectedTab!.ScriptPath);
+        Assert.Equal(a.Id, vm.Workspace.SelectedTab!.ConnectionId);
+        Assert.Contains("no connection or database was set: --database was given without a value", vm.StatusText);
+    }
+
     /// <summary>The tab comes back after a restart, at its own path rather than a `../..` walk from the
     /// project that would break the moment either folder moved.</summary>
     [Fact]

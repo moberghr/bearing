@@ -1,3 +1,4 @@
+using Bearing.Persistence;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Bearing.Cli.Tools;
@@ -337,9 +338,71 @@ public class CliTests
     [Fact]
     public void Opening_a_script_names_an_option_it_was_given_rather_than_ignoring_it()
     {
-        Assert.Contains("no options", CliParser.Parse(["--project", "/p", "a.sql"]).Error);
-        Assert.Contains("no options", CliParser.Parse(["--table", "a.sql"]).Error);
+        Assert.Contains("only --connection and --database", CliParser.Parse(["--project", "/p", "a.sql"]).Error);
+        Assert.Contains("only --connection and --database", CliParser.Parse(["--table", "a.sql"]).Error);
+        Assert.Contains("only --connection and --database",
+            CliParser.Parse(["a.sql", "--connection", "prod", "--max-rows", "5"]).Error);
         Assert.Empty(CliParser.Parse(["--project", "/p", "a.sql"]).OpenFiles);
+    }
+
+    [Fact]
+    public void A_script_can_be_opened_on_a_named_connection_and_database()
+    {
+        var options = CliParser.Parse(["a.sql", "b.sql", "--connection", "prod", "--database", "analytics"]);
+
+        Assert.Null(options.Error);
+        Assert.Equal(["a.sql", "b.sql"], options.OpenFiles);
+        Assert.Equal("prod", options.OpenConnection);
+        Assert.Equal("analytics", options.OpenDatabase);
+
+        // Before the scripts too, and a value that ends in .sql is the value, not a script.
+        var before = CliParser.Parse(["--connection", "x.sql", "a.sql"]);
+        Assert.Equal(["a.sql"], before.OpenFiles);
+        Assert.Equal("x.sql", before.OpenConnection);
+        Assert.Null(before.OpenDatabase);
+    }
+
+    /// <summary>Either option works alone: a database by itself goes on whatever connection the tab gets.</summary>
+    [Fact]
+    public void A_database_alone_is_accepted_and_a_blank_value_is_a_missing_one()
+    {
+        var databaseOnly = CliParser.Parse(["a.sql", "--database", "db"]);
+        Assert.Null(databaseOnly.Error);
+        Assert.Equal(["a.sql"], databaseOnly.OpenFiles);
+        Assert.Null(databaseOnly.OpenConnection);
+        Assert.Equal("db", databaseOnly.OpenDatabase);
+
+        Assert.Equal("--connection needs a connection name.", CliParser.Parse(["a.sql", "--connection", ""]).Error);
+        Assert.Equal("--connection needs a connection name.", CliParser.Parse(["a.sql", "--connection"]).Error);
+        Assert.Equal("--database needs a database name.",
+            CliParser.Parse(["a.sql", "--connection", "prod", "--database", " "]).Error);
+    }
+
+    /// <summary>A query command's connection is its first argument; the open-only options are refused by
+    /// name rather than ignored.</summary>
+    [Fact]
+    public void A_command_refuses_the_open_options_by_name()
+    {
+        Assert.Contains("does not take --connection", CliParser.Parse(["query", "prod", "select 1", "--connection", "x"]).Error);
+        Assert.Contains("does not take --database", CliParser.Parse(["tables", "prod", "--database", "x"]).Error);
+        Assert.Contains("does not take --connection", CliParser.Parse(["connections", "--connection", "x"]).Error);
+    }
+
+    [Fact]
+    public async Task Opening_on_a_connection_hands_the_name_and_database_to_the_app_and_reads_nothing()
+    {
+        var host = new RecordingHost();
+        var app = new FakeAppLauncher();
+
+        var run = await Cli.RunAsync(host, app, "a.sql", "--connection", "prod", "--database", "db");
+
+        Assert.Equal(CliRunner.Ok, run.ExitCode);
+        var request = Assert.Single(app.Requests);
+        Assert.Equal(["a.sql"], request.Paths);
+        Assert.Equal("prod", request.Connection);
+        Assert.Equal("db", request.Database);
+        Assert.Empty(host.Calls);   // no project read, no exposure check: nothing is queried
+        Assert.Empty(run.Out);
     }
 
     [Fact]
@@ -374,7 +437,7 @@ public class CliTests
     {
         var missing = Path.Combine(Path.GetTempPath(), $"bearing-{Guid.NewGuid():N}.sql");
 
-        var failure = await new AppLauncher().OpenAsync([missing]);
+        var failure = await new AppLauncher().OpenAsync(new ScriptOpenRequest([missing]));
 
         Assert.Equal($"No such file: {missing}", failure);
     }

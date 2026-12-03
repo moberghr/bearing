@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Bearing.Persistence;
 
 namespace Bearing.App.Workspace;
 
@@ -18,19 +19,11 @@ public static class StartupScripts
 {
     /// <summary>Absolute paths, against <paramref name="workingDirectory"/> (this process's when null).</summary>
     public static IReadOnlyList<string> From(IReadOnlyList<string>? args, string? workingDirectory = null)
-    {
-        var scripts = new List<string>();
-        if (args is null) return scripts;
+        => Request(args, workingDirectory).Paths;
 
-        foreach (var arg in args)
-        {
-            if (arg.StartsWith('-') || !arg.EndsWith(".sql", StringComparison.OrdinalIgnoreCase)) continue;
-            try
-            {
-                scripts.Add(workingDirectory is null ? Path.GetFullPath(arg) : Path.GetFullPath(arg, workingDirectory));
-            }
-            catch { /* not a usable path; nothing a launch can say about it */ }
-        }
-        return scripts;
-    }
+    /// <summary>The whole request — the paths, and the connection and database a launch named for their tabs
+    /// (<c>bearing-app a.sql --connection prod</c>, what the <c>bearing</c> command starts). The encoding is
+    /// <see cref="ScriptOpenRequest"/>'s, shared with the command.</summary>
+    public static ScriptOpenRequest Request(IReadOnlyList<string>? args, string? workingDirectory = null)
+        => ScriptOpenRequest.FromArguments(args, workingDirectory);
 }

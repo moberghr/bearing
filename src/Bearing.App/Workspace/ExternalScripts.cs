@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Bearing.App.Connections;
 using Bearing.App.Services;
 using Bearing.App.ViewModels;
+using Bearing.Persistence;
 
 namespace Bearing.App.Workspace;
 
@@ -46,33 +47,121 @@ public sealed class ExternalScripts
     /// a parked one — is brought forward instead of opened twice: two tabs on one file would each save over
     /// the other's edits.
     /// </summary>
-    public async Task OpenAsync(IReadOnlyList<string> paths)
+    public Task OpenAsync(IReadOnlyList<string> paths) => OpenAsync(new ScriptOpenRequest(paths));
+
+    /// <summary>
+    /// <see cref="OpenAsync(IReadOnlyList{string})"/>, and when the request names a connection or a database —
+    /// <c>bearing file.sql [--connection prod] [--database db]</c> — each <b>newly opened</b> tab is set to it as
+    /// it opens. A connection is found by name in the project the tab opened in; a database alone applies to the
+    /// connection the tab got anyway (the project's default). Without either, nothing here changes what opening
+    /// did before — the same tab, the same connection, the same status lines.
+    /// <para>
+    /// Only assigned, through the picker's own path: nothing connects (§9.4 — a database is warmed only on a
+    /// server already linked). The database is not checked, because listing them would mean connecting; the
+    /// first run reports one that does not exist, and the status line says it was not checked.
+    /// </para>
+    /// <para>
+    /// A name that resolves to nothing, or to more than one connection, or a database with no connection to go
+    /// on, still opens the script — on whatever a new tab gets — and its status line says what was asked for and
+    /// why it was not set. A file already open keeps its tab and that tab's connection: it may hold a transaction
+    /// or edits, and switching under them is the picker's call, with its guards.
+    /// </para>
+    /// </summary>
+    public async Task OpenAsync(ScriptOpenRequest request)
     {
-        foreach (var raw in paths)
+        var setsTarget = request.Connection is not null || request.Database is not null || request.Problem is not null;
+        var failures = new List<string>();
+        string? last = null;
+
+        void Say(string message)
+        {
+            _ctx.SetStatus(message);
+            last = message;
+        }
+
+        void Fail(string message)
+        {
+            Say(message);
+            failures.Add(message);
+        }
+
+        foreach (var raw in request.Paths)
         {
             string path;
             try { path = Path.GetFullPath(raw); }
-            catch { _ctx.SetStatus($"Could not open '{raw}': not a usable path."); continue; }
+            catch { Fail($"Could not open '{raw}': not a usable path."); continue; }
 
-            if (!_ctx.ScriptStore.FileExists(path)) { _ctx.SetStatus($"Could not open {path}: no such file."); continue; }
+            if (!_ctx.ScriptStore.FileExists(path)) { Fail($"Could not open {path}: no such file."); continue; }
 
             if (_workspace.AllTabs.FirstOrDefault(t => SamePath(t.ScriptPath, path)) is { } open)
             {
                 if (open.ProjectDirectory is { } home && !SamePath(home, _ctx.Project?.Directory))
                     await _openProject(home);
                 _workspace.SelectedTab = open;
-                _ctx.SetStatus($"{Path.GetFileName(path)} is already open.");
+                Say($"{Path.GetFileName(path)} is already open." + (setsTarget ? " Its tab kept its connection." : ""));
                 continue;
             }
 
             try { await _workspace.OpenScriptInNewTabAsync(path); }
-            catch (Exception ex) { _ctx.SetStatus($"Could not open {Path.GetFileName(path)}: {ex.Message}"); continue; }
+            catch (Exception ex) { Fail($"Could not open {Path.GetFileName(path)}: {ex.Message}"); continue; }
+
+            // Set now, while the project on screen is still the one this tab opened in: a later file already open
+            // elsewhere brings that project forward, and its connection of the same name is not this tab's.
+            var (target, note) = setsTarget && _workspace.SelectedTab is { } tab && SamePath(tab.ScriptPath, path)
+                ? Assign(tab, request)
+                : ("", "");
 
             if (_ctx.Project is { } project && !IsInProjectScripts(path, project.ScriptsDirectory))
-                _ctx.SetStatus(
-                    $"Opened {Path.GetFileName(path)} from {Path.GetDirectoryName(path)} — it runs against "
-                    + $"'{project.Manifest.Name}'. Its tab menu copies it into this project or moves it to another.");
+                Say($"Opened {Path.GetFileName(path)} from {Path.GetDirectoryName(path)} — it runs against "
+                    + $"'{project.Manifest.Name}'{target}.{note} Its tab menu copies it into this project or moves it "
+                    + "to another.");
+            else if (setsTarget)
+                Say($"Opened {Path.GetFileName(path)}{target}.{note}");
         }
+
+        // Each file's line replaces the one before it. Without a target that is how opening always behaved; with
+        // one, a file that could not be opened is still named on the last line rather than lost under it.
+        if (setsTarget && last is not null && failures.Where(f => f != last).ToList() is { Count: > 0 } hidden)
+            _ctx.SetStatus(string.Join(" ", [last, .. hidden]));
+    }
+
+    /// <summary>
+    /// Set the request's connection and database on a tab just opened, and say how in two parts for the status
+    /// line: what follows "it runs against 'project'" (<c> on prod › db</c>, or <c>, but …</c>), and a sentence
+    /// after it, or empty.
+    /// </summary>
+    private (string Target, string Note) Assign(EditorTabViewModel tab, ScriptOpenRequest request)
+    {
+        if (request.Problem is { } problem) return ($", but no connection or database was set: {problem.TrimEnd('.')}", "");
+
+        if (request.Connection is { } name)
+        {
+            var resolution = _ctx.ProjectOf(tab) is { } project
+                ? ConnectionNames.Resolve(project.Manifest.Connections, name, project.Manifest.Name)
+                : new ConnectionNames.Resolution(null, "no project is open");
+            // Not the database either: it was asked for on that connection, not on whatever the tab has instead.
+            if (resolution.Connection is not { } named)
+                return ($", but its connection was not set: {resolution.Problem}", "");
+            _connections.SetTabConnection(tab, named.Id);
+        }
+
+        if (tab.ConnectionId is not { } id || _ctx.FindConnection(id) is not { } connection)
+            return ($", but database {request.Database} was not set: the tab has no connection to apply it to", "");
+
+        if (request.Database is { } database) _connections.SetTabDatabase(tab, database);
+
+        // Read back rather than assumed: the picker's path can refuse (it never does for a tab this new, but a
+        // status line that claims what did not happen is the bug §1.1 names).
+        if ((request.Connection is not null && !string.Equals(connection.Name, request.Connection, StringComparison.OrdinalIgnoreCase))
+            || (request.Database is not null && tab.DatabaseName != request.Database))
+            return ($", but its connection could not be set", "");
+
+        var shown = tab.DatabaseName ?? connection.Database;
+        var note = request.Database is not null
+                   && !string.Equals(request.Database, connection.Database, StringComparison.Ordinal)
+            ? " The database is checked when the tab first runs."
+            : "";
+        return ($" on {connection.Name}" + (string.IsNullOrEmpty(shown) ? "" : $" › {shown}"), note);
     }
 
     /// <summary>True when the tab's file is somewhere other than its own project's scripts folder — the tabs

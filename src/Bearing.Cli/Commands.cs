@@ -38,6 +38,14 @@ public static class Commands
                                                    it is open, else in the last project used. The file
                                                    stays where it is; copy it into the project or move
                                                    it to another one from its tab's menu.
+          bearing <file.sql> [...] [--connection <name>] [--database <db>]
+                                                   The same, with each new tab set to that connection
+                                                   of the project they open in (any of them, by name),
+                                                   and to that database - on the named connection, or
+                                                   else on the project's default one. Either option
+                                                   works alone. Nothing connects until you run. What it
+                                                   cannot set is said in the window's status line, and
+                                                   the scripts still open.
           bearing [options] <command> [arguments]
 
         Commands

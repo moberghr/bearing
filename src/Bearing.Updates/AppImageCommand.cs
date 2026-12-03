@@ -47,14 +47,26 @@ public static class AppImageCommand
     /// <para>
     /// Scripts (<c>*.sql</c>) stay with the window too: <c>bearing file.sql</c> means "open this", and the
     /// command could only answer it by starting the window from inside an image this process is about to
-    /// unmount. The window hands them to an already-open one itself.
+    /// unmount. The window hands them to an already-open one itself. So do <c>--connection &lt;name&gt;</c> and
+    /// <c>--database &lt;db&gt;</c> beside at least one script — the window's own arguments for that request
+    /// (<c>ScriptOpenRequest</c>) — with their values taken whole, whatever they look like. Without a script
+    /// they mean nothing to the window, and the command says so.
     /// </para>
     /// </summary>
     public static bool ShouldForward(
         IReadOnlyList<string> args, string? appImage, IReadOnlyCollection<string> appArguments)
     {
         if (string.IsNullOrEmpty(appImage) || args.Count == 0) return false;
-        return !args.All(a => appArguments.Contains(a, StringComparer.OrdinalIgnoreCase) || IsScriptPath(a));
+
+        bool scripts = false, openOptions = false;
+        for (var i = 0; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (arg is "--connection" or "--database" && i + 1 < args.Count) { openOptions = true; i++; continue; }
+            if (IsScriptPath(arg)) { scripts = true; continue; }
+            if (!appArguments.Contains(arg, StringComparer.OrdinalIgnoreCase)) return true;
+        }
+        return openOptions && !scripts;
     }
 
     /// <summary>
