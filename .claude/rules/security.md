@@ -234,7 +234,12 @@ holds before selecting `*` or an options bag.
   the operand of ES|QL `LOOKUP JOIN`, PPL `lookup` / `join` — `SearchScan.NamesAJoinedIndex`; a string in `WHERE` /
   `EVAL` or an `ENRICH` policy is not checked). Accident prevention, not a boundary (§1.11b). A dialect's own refusal sentence (one ending in `.`) is returned as written by
   `ExternalSqlPolicy`, never wrapped in the credentials sentence. `explain` is refused.
-- The continuation (cursor + column layout) is memory-only — never logged, persisted or shown (§1.3). A later-page
+- The continuation (cursor + column layout) is memory-only — never logged, persisted or shown (§1.3). Closing one
+  (§5.1c) builds no message and logs nothing, failure included; the App's release goes only to a session already
+  live (never connects, never prompts), so a cursor with none, a cancelled `bearing` command's, and one at a process
+  exit that outruns the release are left to expire on the server. The `bearing` command's close is a
+  Bearing-originated request on a path that takes nothing but the cursor that connection opened — not a statement,
+  so the allow-list (§1.11a) does not govern it and the query log does not record it. A later-page
   value that does not fit its column fails the page naming the column, its type and the **kind** of value ("a JSON
   array", "text", …) — never the value: that error reaches the query log through the command's exports, where
   literal redaction does not apply (`SearchValueMisfitException`). Server-authored error text (scrubbed) stays. Query-log

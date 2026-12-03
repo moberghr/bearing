@@ -301,6 +301,12 @@ Elasticsearch, a role or an IAM policy without it on OpenSearch.
 rows, when you pass one — before the file is complete, as for DynamoDB. OpenSearch pages only a plain `SELECT`;
 any other shape comes back whole, capped by the cluster's `plugins.query.size_limit`.
 
+**A cursor the command will not read on is closed before it exits.** That is the one a `query` leaves behind on a
+result with more rows, and the one an export holds when it stops at `--max-rows`. The close is best-effort and
+silent: if it fails, nothing is reported and the cursor expires on the server, as it did before. A command you
+cancel (Ctrl+C) closes nothing. When the server does not answer the close, it can add up to a few seconds to a
+`query` whose result has more rows. The close is not a statement, so it is not in the query log.
+
 **ES|QL and PPL answers come back whole.** The server has no paging for them, so a `query` gets every row the
 server returned — capped by the server (ES|QL adds `LIMIT 1000` when the statement has none). `--max-rows` still
 holds: a larger answer is trimmed to it and says `"truncated": true`, with or without `--out`.

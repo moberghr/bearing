@@ -251,6 +251,34 @@ public class SearchLiveTests
             next.Error.Message);
     }
 
+    /// <summary>close-search-cursors SC4: a released continuation's cursor is closed on the server — the same token
+    /// continued afterwards gets the rejected-cursor sentence, not the next page.</summary>
+    [SkippableTheory]
+    [InlineData(Es)]
+    [InlineData(Os)]
+    public async Task A_released_continuation_is_closed_on_the_server(string id)
+    {
+        await SearchTestServer.RequireAsync(id);
+        await using var fx = SearchTestServer.Fixtures(id);
+        var index = await PagingIndexAsync(fx, 5);
+
+        var provider = SearchTestServer.Provider(id);
+        await using var factory = SearchTestServer.Factory(SearchTestServer.Info(id));
+        var executor = provider.CreateQueryExecutor(factory);
+        var first = Assert.Single(await executor.ExecuteAsync($"select id from {index}", new QueryOptions { MaxRows = 2 }, None));
+        Assert.True(first.Success, first.Error?.Message);
+        Assert.NotNull(first.Continuation);
+
+        await executor.ReleaseContinuationAsync(first.Continuation!, None);
+        var next = await executor.ExecuteContinuationAsync(first.Continuation!, 2, None);
+
+        Assert.False(next.Success);
+        Assert.Empty(next.Rows);
+        Assert.StartsWith(
+            $"{provider.DisplayName} no longer accepts this result's cursor (HTTP 404), so no more rows were read.",
+            next.Error!.Message);
+    }
+
     // ---- SC15: values and shapes -----------------------------------------------------------------------
 
     [SkippableTheory]

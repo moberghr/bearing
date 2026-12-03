@@ -37,15 +37,17 @@ internal sealed record SearchPage(
 /// Behaviour 4 and 5). Pure: no HTTP here — the executor sends what this writes through
 /// <see cref="SearchConnectionFactory.SendAsync"/> and hands back what came.
 /// <list type="table">
-///   <listheader><term>Endpoint</term><description>First page / continuation</description></listheader>
+///   <listheader><term>Endpoint</term><description>First page / continuation / close</description></listheader>
 ///   <item><term>Elasticsearch SQL <c>/_sql?format=json</c></term><description><c>{"query", "fetch_size",
-///     "page_timeout"}</c> / <c>{"cursor"}</c>; answer <c>columns</c>, <c>rows</c>, <c>cursor</c>.</description></item>
-///   <item><term>ES|QL <c>/_query?format=json</c></term><description><c>{"query"}</c> / none; answer
+///     "page_timeout"}</c> / <c>{"cursor"}</c> / <c>{"cursor"}</c> to <c>/_sql/close</c>; answer <c>columns</c>,
+///     <c>rows</c>, <c>cursor</c>.</description></item>
+///   <item><term>ES|QL <c>/_query?format=json</c></term><description><c>{"query"}</c> / none / none; answer
 ///     <c>columns</c>, <c>values</c>, <c>is_partial</c>.</description></item>
 ///   <item><term>OpenSearch SQL <c>/_plugins/_sql?format=jdbc</c></term><description><c>{"query",
 ///     "fetch_size"}</c> for a plain select, <c>{"query"}</c> otherwise (<see cref="AsksForPages"/>) /
-///     <c>{"cursor"}</c>; answer <c>schema</c>, <c>datarows</c>, <c>cursor</c>.</description></item>
-///   <item><term>PPL <c>/_plugins/_ppl?format=jdbc</c></term><description><c>{"query"}</c> / none; answer
+///     <c>{"cursor"}</c> / <c>{"cursor"}</c> to <c>/_plugins/_sql/close</c>; answer <c>schema</c>,
+///     <c>datarows</c>, <c>cursor</c>.</description></item>
+///   <item><term>PPL <c>/_plugins/_ppl?format=jdbc</c></term><description><c>{"query"}</c> / none / none; answer
 ///     <c>schema</c>, <c>datarows</c>.</description></item>
 /// </list>
 /// <para>
@@ -180,6 +182,24 @@ internal static partial class SearchProtocol
         }
 
         return Write(writer => writer.WriteString("cursor", cursor));
+    }
+
+    /// <summary>
+    /// Where a cursor <paramref name="endpoint"/> issued is closed — <c>/_sql/close</c> on Elasticsearch,
+    /// <c>/_plugins/_sql/close</c> on OpenSearch — with <see cref="ContinuationBody"/> as the body (both servers
+    /// answer HTTP 200 to a live cursor, measured by <c>Measured_2_closed_and_unknown_cursor_errors</c>). Only the
+    /// SQL endpoints hand out a cursor: asking for a piped one's is a programming error and throws
+    /// <see cref="InvalidOperationException"/>.
+    /// </summary>
+    public static string ClosePath(SearchEndpoint endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        if (!endpoint.Pages)
+        {
+            throw new InvalidOperationException($"{endpoint.LanguageName} has no cursor to close.");
+        }
+
+        return endpoint.Engine == SearchEngine.Elasticsearch ? "/_sql/close" : "/_plugins/_sql/close";
     }
 
     // ---- Responses -----------------------------------------------------------------------------------

@@ -13,7 +13,8 @@ namespace Bearing.Data.Tests;
 /// continuing sends the cursor alone (the fake counts statement re-sends — there must be none); a rejected cursor is
 /// said, never re-run; ES|QL, PPL and cursor-less SQL answers come back whole; a server warning reaches
 /// <see cref="QueryResult.Notice"/>, never <see cref="QueryResult.Message"/>; the statement timeout is ours and
-/// the caller's cancel is not. The live proof is <c>SearchLiveTests</c>.
+/// the caller's cancel is not; a released continuation and a stream that ends with a cursor in hand send one close
+/// of that cursor, and nothing they meet is thrown. The live proof is <c>SearchLiveTests</c>.
 /// </summary>
 public class SearchQueryExecutorTests
 {
@@ -251,6 +252,142 @@ public class SearchQueryExecutorTests
 
         Assert.False(result.Success);
         Assert.Empty(elastic.Requests);
+    }
+
+    // ---- releasing a continuation (close-search-cursors D2, SC2) ---------------------------------------
+
+    [Theory]
+    [InlineData(nameof(SearchEngine.Elasticsearch), "/_sql/close")]
+    [InlineData(nameof(SearchEngine.OpenSearch), "/_plugins/_sql/close")]
+    public async Task A_release_sends_one_close_with_the_cursor_to_the_issuing_engines_close_path(string engineName, string close)
+    {
+        var engine = Enum.Parse<SearchEngine>(engineName);
+        var api = new FakeSearchApi(r => r.Path == close ? Json("""{"succeeded":true}""") : SqlFirst(engine, 2, cursor: "c1secret"));
+        var executor = Executor(api, engine);
+        var token = await TokenAsync(executor, api);
+
+        await executor.ReleaseContinuationAsync(token, CancellationToken.None);
+
+        var sent = Assert.Single(api.Requests);
+        Assert.Equal(HttpMethod.Post, sent.Method);
+        Assert.Equal(close, sent.Path);
+        Assert.Equal("""{"cursor":"c1secret"}""", sent.Body);
+        Assert.Equal(SearchQueryExecutor.CloseResponseLimitBytes, sent.MaxResponseBytes);
+    }
+
+    [Theory]
+    [InlineData("not-a-token")]
+    [InlineData("")]
+    [InlineData("search1.!!!")]
+    [InlineData("eyJ0IjoiT3JkZXJzIiwibiI6ImFiYyJ9")] // DynamoDB's shape: bare base64url, no "search1." prefix
+    public async Task A_release_of_a_token_this_class_did_not_write_sends_nothing(string token)
+    {
+        var api = new FakeSearchApi(_ => Json("""{"succeeded":true}"""));
+
+        await Executor(api, SearchEngine.Elasticsearch).ReleaseContinuationAsync(token, CancellationToken.None);
+
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task A_release_of_a_token_another_engines_connection_issued_sends_nothing()
+    {
+        var openSearch = new FakeSearchApi(_ => SqlFirst(SearchEngine.OpenSearch, 1, cursor: "c1"));
+        var token = await TokenAsync(Executor(openSearch, SearchEngine.OpenSearch), openSearch);
+        var elastic = new FakeSearchApi(_ => Json("""{"succeeded":true}"""));
+
+        await Executor(elastic, SearchEngine.Elasticsearch).ReleaseContinuationAsync(token, CancellationToken.None);
+
+        Assert.Empty(elastic.Requests);
+    }
+
+    /// <summary>A server error, a refused sign-in (thrown by the factory's 401 rule) and a transport failure: the close
+    /// was sent once, and the release returns as if it had worked — it reports nothing.</summary>
+    [Theory]
+    [InlineData(500)]
+    [InlineData(401)]
+    [InlineData(0)]
+    public async Task A_release_the_server_refuses_or_the_transport_fails_returns_quietly(int status)
+    {
+        var api = new FakeSearchApi(r => r.Query is not null
+            ? SqlFirst(SearchEngine.Elasticsearch, 1, cursor: "c1")
+            : status == 0
+                ? throw new HttpRequestException("connection reset")
+                : Error(status, """{"error":{"type":"illegal_argument_exception","reason":"no"},"status":500}"""));
+        var executor = Executor(api, SearchEngine.Elasticsearch);
+        var token = await TokenAsync(executor, api);
+
+        await executor.ReleaseContinuationAsync(token, CancellationToken.None);
+
+        Assert.Equal("/_sql/close", Assert.Single(api.Requests).Path);
+    }
+
+    [Fact]
+    public async Task A_release_the_server_never_answers_ends_at_its_own_clock_not_the_statement_timeout()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 1, cursor: "c1"));
+        var executor = new SearchQueryExecutor(Factory(api, SearchEngine.Elasticsearch, timeoutSeconds: 0))
+        {
+            ReleaseWithin = TimeSpan.FromMilliseconds(200),
+        };
+        var token = await TokenAsync(executor, api);
+        api.Delay = Timeout.InfiniteTimeSpan;
+
+        var started = DateTime.UtcNow;
+        // Guarded from outside: without its own clock the release would never end, and the test must fail, not hang.
+        await executor.ReleaseContinuationAsync(token, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        // No statement timeout is set, so only the release's own clock can have ended the wait.
+        Assert.True(api.Canceled);
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(20));
+        Assert.Equal("/_sql/close", Assert.Single(api.Requests).Path);
+        Assert.Equal(TimeSpan.FromSeconds(5), SearchQueryExecutor.ReleaseTimeout);
+    }
+
+    /// <summary>The release's own clock is a minute here and the wait is guarded at a few seconds, so only the
+    /// caller's token — linked into the bound — can end it in time.</summary>
+    [Fact]
+    public async Task A_release_the_caller_cancels_returns_quietly()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 1, cursor: "c1"));
+        var executor = new SearchQueryExecutor(Factory(api, SearchEngine.Elasticsearch))
+        {
+            ReleaseWithin = TimeSpan.FromMinutes(1),
+        };
+        var token = await TokenAsync(executor, api);
+        api.Delay = Timeout.InfiniteTimeSpan;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        await executor.ReleaseContinuationAsync(token, cts.Token).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(api.Canceled);
+        Assert.Equal("/_sql/close", Assert.Single(api.Requests).Path);
+    }
+
+    [Fact]
+    public async Task A_release_with_an_already_cancelled_token_sends_nothing_and_returns_quietly()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 1, cursor: "c1"));
+        var executor = Executor(api, SearchEngine.Elasticsearch);
+        var token = await TokenAsync(executor, api);
+
+        await executor.ReleaseContinuationAsync(token, new CancellationToken(canceled: true));
+
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task A_release_on_a_disposed_connection_sends_nothing_and_returns_quietly()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 1, cursor: "c1"));
+        var factory = Factory(api, SearchEngine.Elasticsearch);
+        var executor = new SearchQueryExecutor(factory);
+        var token = await TokenAsync(executor, api);
+        await factory.DisposeAsync();
+
+        await executor.ReleaseContinuationAsync(token, CancellationToken.None);
+
+        Assert.Empty(api.Requests);
     }
 
     // ---- OpenSearch: fetch_size for a plain select only (decision D2) ---------------------------------
@@ -566,7 +703,221 @@ public class SearchQueryExecutorTests
         Assert.Equal(5, batches.Sum(b => b.Rows.Count));
         Assert.True(batches[^1].Truncated);
         Assert.All(batches.Take(batches.Count - 1), b => Assert.False(b.Truncated));
-        Assert.Equal(2, api.Requests.Count); // the cap was reached; the cursor is left to expire
+        // The cap was reached after one continuation; the cursor that page handed back is closed, not read.
+        Assert.Equal([EsSql, EsSql, "/_sql/close"], api.Requests.Select(r => r.Path));
+        Assert.Equal("""{"cursor":"c2"}""", api.Requests[^1].Body);
+    }
+
+    // ---- a stream closes the cursor it still holds (close-search-cursors D2, SC3) -----------------------
+
+    [Theory]
+    [InlineData(nameof(SearchEngine.Elasticsearch), "/_sql/close")]
+    [InlineData(nameof(SearchEngine.OpenSearch), "/_plugins/_sql/close")]
+    public async Task A_stream_whose_first_page_fills_its_cap_closes_that_cursor_once(string engineName, string close)
+    {
+        var engine = Enum.Parse<SearchEngine>(engineName);
+        var api = new FakeSearchApi(_ => SqlFirst(engine, 3, cursor: "c1"));
+
+        var batches = await Stream(Executor(api, engine), "SELECT n, name FROM logs", new QueryOptions { MaxRows = 3, BatchRows = 10 });
+
+        Assert.True(Assert.Single(batches).Truncated);
+        Assert.Equal(3, batches[0].Rows.Count);
+        Assert.Equal(2, api.Requests.Count);
+        Assert.Equal(close, api.Requests[1].Path);
+        Assert.Equal("""{"cursor":"c1"}""", api.Requests[1].Body);
+        Assert.Equal(SearchQueryExecutor.CloseResponseLimitBytes, api.Requests[1].MaxResponseBytes);
+    }
+
+    /// <summary>The second continuation fails; the cursor in hand is the one the last good page handed back
+    /// (<c>c2</c>), and its close — which fails too — does not replace the stream's own exception.</summary>
+    [Fact]
+    public async Task A_stream_whose_later_page_fails_closes_the_cursor_in_hand_and_still_throws_its_own_failure()
+    {
+        var api = new FakeSearchApi(r => r.Query is not null
+            ? SqlFirst(SearchEngine.Elasticsearch, 2, cursor: "c1")
+            : r.Path == "/_sql/close"
+                ? throw new HttpRequestException("the close failed")
+                : r.Cursor == "c1"
+                    ? SqlLater(SearchEngine.Elasticsearch, [[2, "\"c\""]], "c2")
+                    : throw new HttpRequestException("the page failed"));
+
+        var thrown = await Assert.ThrowsAsync<HttpRequestException>(() => Stream(
+            Executor(api, SearchEngine.Elasticsearch), "SELECT n, name FROM logs", new QueryOptions { BatchRows = 10 }));
+
+        Assert.Equal("the page failed", thrown.Message);
+        Assert.Equal([EsSql, EsSql, EsSql, "/_sql/close"], api.Requests.Select(r => r.Path));
+        Assert.Equal("""{"cursor":"c2"}""", api.Requests[^1].Body);
+    }
+
+    [Fact]
+    public async Task A_stream_whose_later_page_the_server_refuses_still_throws_the_cursor_sentence_and_sends_the_close()
+    {
+        var api = new FakeSearchApi(r => r.Query is not null
+            ? SqlFirst(SearchEngine.Elasticsearch, 2, cursor: "c1")
+            : r.Path == "/_sql/close"
+                ? Json("""{"succeeded":true}""")
+                : Error(500, """{"error":{"type":"illegal_argument_exception","reason":"shard gone"},"status":500}"""));
+
+        var thrown = await Assert.ThrowsAsync<SearchServerException>(() => Stream(
+            Executor(api, SearchEngine.Elasticsearch), "SELECT n, name FROM logs", new QueryOptions { BatchRows = 10 }));
+
+        Assert.StartsWith("Elasticsearch no longer accepts this result's cursor (HTTP 500)", thrown.Message);
+        Assert.Equal("/_sql/close", api.Requests[^1].Path);
+        Assert.Equal("""{"cursor":"c1"}""", api.Requests[^1].Body);
+    }
+
+    /// <summary>A later page brings a new cursor (<c>c2</c>) and a value that does not fit the column the first page
+    /// fixed: the stream throws its misfit, and the close carries <c>c2</c> — the cursor that page brought, which the
+    /// server now holds open — not <c>c1</c>, the one it was read with. (A first page cannot misfit: its layout is
+    /// settled from its own values, so the case exists only on a later page.)</summary>
+    [Fact]
+    public async Task A_stream_whose_later_page_does_not_fit_closes_the_cursor_that_page_brought()
+    {
+        var api = new FakeSearchApi(r => r.Path == "/_sql/close"
+            ? Json("""{"succeeded":true}""")
+            : r.Query is not null
+                ? SqlFirst(SearchEngine.Elasticsearch, 2, cursor: "c1")
+                : SqlLater(SearchEngine.Elasticsearch, [["\"not a number\"", "\"c\""]], "c2"));
+
+        await Assert.ThrowsAsync<SearchValueMisfitException>(() => Stream(
+            Executor(api, SearchEngine.Elasticsearch), "SELECT n, name FROM logs", new QueryOptions { BatchRows = 10 }));
+
+        Assert.Equal([EsSql, EsSql, "/_sql/close"], api.Requests.Select(r => r.Path));
+        Assert.Equal("""{"cursor":"c2"}""", api.Requests[^1].Body);
+    }
+
+    [Fact]
+    public async Task A_stream_the_consumer_stops_reading_early_closes_its_cursor_once()
+    {
+        var api = new FakeSearchApi(r => r.Query is not null ? SqlFirst(SearchEngine.Elasticsearch, 3, cursor: "c1") : Json("{}"));
+        var executor = Executor(api, SearchEngine.Elasticsearch);
+
+        var read = 0;
+        await foreach (var batch in executor.StreamRowsAsync(
+            "SELECT n, name FROM logs", new QueryOptions { BatchRows = 2 }, CancellationToken.None))
+        {
+            read += batch.Rows.Count;
+            break;
+        }
+
+        Assert.Equal(2, read);
+        Assert.Equal([EsSql, "/_sql/close"], api.Requests.Select(r => r.Path));
+        Assert.Equal("""{"cursor":"c1"}""", api.Requests[1].Body);
+    }
+
+    /// <summary>The caller's cancel is why this stream ended, so the close cannot ride the caller's token: it is
+    /// sent anyway, on its own clock, and the caller still sees its cancel.</summary>
+    [Fact]
+    public async Task A_stream_the_caller_cancels_still_sends_the_close_on_its_own_clock()
+    {
+        var api = new FakeSearchApi(r => r.Query is not null ? SqlFirst(SearchEngine.Elasticsearch, 3, cursor: "c1") : Json("{}"));
+        var executor = new SearchQueryExecutor(Factory(api, SearchEngine.Elasticsearch))
+        {
+            ReleaseWithin = TimeSpan.FromMilliseconds(200),
+        };
+        using var cts = new CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in executor.StreamRowsAsync(
+                "SELECT n, name FROM logs", new QueryOptions { BatchRows = 2 }, cts.Token))
+            {
+                api.Delay = Timeout.InfiniteTimeSpan;
+                cts.Cancel();
+            }
+        });
+
+        Assert.Equal([EsSql, EsSql, "/_sql/close"], api.Requests.Select(r => r.Path));
+        Assert.Equal("""{"cursor":"c1"}""", api.Requests[^1].Body);
+        // The page request rode the caller's cancelled token; the close did not.
+        Assert.True(api.Requests[1].ArrivedCanceled);
+        Assert.False(api.Requests[^1].ArrivedCanceled);
+    }
+
+    [Fact]
+    public async Task A_stream_read_to_its_end_sends_no_close()
+    {
+        var api = new FakeSearchApi(r => r.Query is not null
+            ? SqlFirst(SearchEngine.OpenSearch, 2, cursor: "c1")
+            : SqlLater(SearchEngine.OpenSearch, [[2, "\"c\""]], null));
+
+        var batches = await Stream(Executor(api, SearchEngine.OpenSearch), "SELECT n, name FROM logs",
+            new QueryOptions { MaxRows = 3, BatchRows = 10 });
+
+        Assert.Equal(3, batches.Sum(b => b.Rows.Count));
+        Assert.False(batches[^1].Truncated);
+        Assert.Equal([OsSql, OsSql], api.Requests.Select(r => r.Path));
+    }
+
+    // ---- a batch that ends by an exception closes what it collected (close-search-cursors D2) -----------
+
+    /// <summary>The first statement answers with a cursor; the caller cancels while the second is in flight. The
+    /// batch throws, so the first result never reaches the caller: its cursor is closed by the executor — once, on
+    /// the close's own clock, not on the caller's cancelled token — and the caller still sees its cancel.</summary>
+    [Fact]
+    public async Task A_batch_cancelled_in_its_second_statement_closes_the_first_statements_cursor_on_its_own_clock()
+    {
+        using var cts = new CancellationTokenSource();
+        FakeSearchApi api = null!;
+        api = new FakeSearchApi(r =>
+        {
+            if (r.Query != "SELECT a FROM logs") return Json("""{"succeeded":true}""");
+
+            // Every request after this one is held until its token is cancelled: the second statement by the
+            // caller, the close by its own clock.
+            api.Delay = Timeout.InfiniteTimeSpan;
+            cts.CancelAfter(TimeSpan.FromMilliseconds(100));
+
+            return SqlFirst(SearchEngine.Elasticsearch, 2, cursor: "c1");
+        });
+        var executor = new SearchQueryExecutor(Factory(api, SearchEngine.Elasticsearch))
+        {
+            ReleaseWithin = TimeSpan.FromMilliseconds(200),
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executor
+            .ExecuteAsync("SELECT a FROM logs; SELECT b FROM logs", new QueryOptions(), cts.Token)
+            .WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.Equal([EsSql, EsSql, "/_sql/close"], api.Requests.Select(r => r.Path));
+        Assert.Equal("SELECT b FROM logs", api.Requests[1].Query);
+        var close = api.Requests[^1];
+        Assert.Equal("""{"cursor":"c1"}""", close.Body);
+        Assert.False(close.ArrivedCanceled);
+    }
+
+    /// <summary>A batch that stops at an error <b>returns</b>: the caller holds every result, the first one's
+    /// continuation included, and it is the caller's to read on or release — the executor closes nothing.</summary>
+    [Fact]
+    public async Task A_batch_that_returns_at_an_error_hands_the_earlier_cursor_to_the_caller_and_closes_nothing()
+    {
+        var api = new FakeSearchApi(r => r.Query == "SELECT nope FROM logs"
+            ? Error(400, """{"error":{"type":"verification_exception","reason":"line 1:8: Unknown column [nope]"},"status":400}""")
+            : SqlFirst(SearchEngine.Elasticsearch, 2, cursor: "c1"));
+
+        var results = await Executor(api, SearchEngine.Elasticsearch).ExecuteAsync(
+            "SELECT a FROM logs; SELECT nope FROM logs", new QueryOptions(), CancellationToken.None);
+
+        Assert.Equal(2, results.Count);
+        Assert.True(results[0].Success);
+        Assert.NotNull(results[0].Continuation);
+        Assert.False(results[1].Success);
+        Assert.Equal([EsSql, EsSql], api.Requests.Select(r => r.Path));
+    }
+
+    /// <summary>A lone statement the caller cancels collected nothing before it: the cancel is thrown and nothing
+    /// else is sent.</summary>
+    [Fact]
+    public async Task A_lone_statement_the_caller_cancels_throws_and_closes_nothing()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 2, cursor: "c1")) { Delay = Timeout.InfiniteTimeSpan };
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Executor(api, SearchEngine.Elasticsearch)
+            .ExecuteAsync("SELECT a FROM logs", new QueryOptions(), cts.Token)
+            .WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.Equal([EsSql], api.Requests.Select(r => r.Path));
     }
 
     [Fact]
@@ -710,7 +1061,10 @@ public class SearchQueryExecutorTests
     // ---- helpers ---------------------------------------------------------------------------------------
 
     private static SearchQueryExecutor Executor(FakeSearchApi api, SearchEngine engine, int timeoutSeconds = 0)
-        => new(new SearchConnectionFactory(api, engine, new ConnectionInfo
+        => new(Factory(api, engine, timeoutSeconds));
+
+    private static SearchConnectionFactory Factory(FakeSearchApi api, SearchEngine engine, int timeoutSeconds = 0)
+        => new(api, engine, new ConnectionInfo
         {
             Id = Guid.NewGuid(),
             Name = "search",
@@ -718,7 +1072,18 @@ public class SearchQueryExecutorTests
             Host = "127.0.0.1",
             Port = 9200,
             StatementTimeoutSeconds = timeoutSeconds,
-        }));
+        });
+
+    /// <summary>The continuation of a SQL first page the fake answered with a cursor; the fake's record of that
+    /// request is cleared, so a test sees only what came after.</summary>
+    private static async Task<string> TokenAsync(SearchQueryExecutor executor, FakeSearchApi api)
+    {
+        var first = Assert.Single(await executor.ExecuteAsync("SELECT n FROM logs", new QueryOptions(), CancellationToken.None));
+        Assert.NotNull(first.Continuation);
+        api.Requests.Clear();
+
+        return first.Continuation!;
+    }
 
     private static async Task<List<RowBatch>> Stream(SearchQueryExecutor executor, string sql, QueryOptions options)
     {
@@ -770,8 +1135,9 @@ public class SearchQueryExecutorTests
 
     private static SearchResponse Error(int status, string body) => new(status, Encoding.UTF8.GetBytes(body), []);
 
-    /// <summary>One request as the fake saw it: the method, the path and the body as text.</summary>
-    private sealed record Sent(HttpMethod Method, string Path, string Body, long MaxResponseBytes)
+    /// <summary>One request as the fake saw it: the method, the path and the body as text, and whether its token was
+    /// already cancelled when it arrived (a real transport would not have sent it).</summary>
+    private sealed record Sent(HttpMethod Method, string Path, string Body, long MaxResponseBytes, bool ArrivedCanceled = false)
     {
         public JsonElement? Field(string name)
         {
@@ -806,7 +1172,9 @@ public class SearchQueryExecutorTests
         public async Task<SearchResponse> SendAsync(
             HttpMethod method, string pathAndQuery, byte[]? jsonBody, long maxResponseBytes, CancellationToken ct)
         {
-            var sent = new Sent(method, pathAndQuery, jsonBody is null ? "" : Encoding.UTF8.GetString(jsonBody), maxResponseBytes);
+            var sent = new Sent(
+                method, pathAndQuery, jsonBody is null ? "" : Encoding.UTF8.GetString(jsonBody), maxResponseBytes,
+                ct.IsCancellationRequested);
             Requests.Add(sent);
             if (Throw is { } failure)
             {

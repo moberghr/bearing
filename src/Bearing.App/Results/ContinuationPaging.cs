@@ -105,7 +105,8 @@ internal sealed class ContinuationPaging
             rs.AppendContinuationPage(page.Rows, page.Continuation);
             // Silent on success like the offset path (auto-load fires on scroll), except for the one thing a
             // short page cannot say by itself: that it is short because the read was cut, not because it ended.
-            if (BudgetNotice(page) is { } notice) _runStatus(tab, notice);
+            // Not for a set the sweep just released: load more no longer continues it.
+            if (Landed(rs) && BudgetNotice(page) is { } notice) _runStatus(tab, notice);
         }, "Load cancelled.", "Load more failed");
     }
 
@@ -156,6 +157,8 @@ internal sealed class ContinuationPaging
                 }
 
                 rs.AppendContinuationPage(page.Rows, page.Continuation);
+                // Released by the sweep: nobody holds the set any more, and the read is not complete.
+                if (!Landed(rs) && page.Continuation is not null) return;
                 _runStatus(tab, $"Fetching all rows… {rs.Loaded:N0} so far (Esc to stop)");
             }
 
@@ -166,6 +169,20 @@ internal sealed class ContinuationPaging
         }, "Fetch all cancelled.", "Fetch all failed");
 
         return complete;
+    }
+
+    /// <summary>
+    /// A page landed on <paramref name="rs"/>: track the token it brought and sweep. This is what releases a token
+    /// that lands on a set no tab holds any more — its tab was closed while the page was in flight, and the close's
+    /// own sweep could only release the token the request had already sent.
+    /// </summary>
+    /// <returns>Whether the set still holds a token after the sweep.</returns>
+    private bool Landed(ResultSetViewModel rs)
+    {
+        _ctx.Continuations.Track(rs);
+        _ctx.Continuations.Sweep();
+
+        return rs.Continuation is not null;
     }
 
     /// <summary>

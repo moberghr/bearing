@@ -36,35 +36,45 @@ public class ContinuationPagingTests : IDisposable
 
     public void Dispose() { try { if (Directory.Exists(_root)) Directory.Delete(_root, true); } catch { } }
 
-    private sealed record Harness(
+    internal sealed record Harness(
         ExecutionViewModel Exec,
         ResultSetViewModel Result,
         EditorTabViewModel Tab,
         TokenExecutor Executor,
         FakeDialogs Dialogs,
         SettingsService Settings,
-        Func<string> Status);
+        Func<string> Status,
+        WorkspaceContext Ctx,
+        FakeProvider Provider,
+        ConnectionInfo Connection);
 
     /// <summary>A tab that has run one statement whose read continues by token.</summary>
-    private async Task<Harness> RunOnce(TokenExecutor executor)
+    private Task<Harness> RunOnce(TokenExecutor executor) => RunOnce(_root, executor);
+
+    /// <summary>A tab that has run one statement whose read continues by token, its files under
+    /// <paramref name="root"/>. Shared with <see cref="ContinuationReleasesTests"/>.</summary>
+    /// <param name="executor">The executor every session shares — a <see cref="TokenExecutor"/>, or a wrapper
+    /// over one that answers some member differently.</param>
+    internal static async Task<Harness> RunOnce(string root, IQueryExecutor executor)
     {
-        Directory.CreateDirectory(_root);
+        Directory.CreateDirectory(root);
         var settings = SettingsService.InMemory(new AppSettings
         {
             AutosaveMode = AutosaveMode.Off,
             ResultPageSize = Page,
             ResultFetchAllMaxRows = AppSettings.Defaults.ResultFetchAllMaxRows,
         });
+        var provider = new FakeProvider { Executor = executor };
         var ctx = new WorkspaceContext(
-            new FakeProvider { Executor = executor },
+            provider,
             new JsonProjectStore(),
             new JsonSessionStore(),
-            new SqliteQueryLog(Path.Combine(_root, "log.sqlite")),
-            new FileRecentProjects(Path.Combine(_root, "recent.json")),
+            new SqliteQueryLog(Path.Combine(root, "log.sqlite")),
+            new FileRecentProjects(Path.Combine(root, "recent.json")),
             new FakeSecretStore(),
             settings: settings);
         var conn = new ConnectionInfo { Id = Guid.NewGuid(), Name = "c", ProviderId = "postgres", Database = "app" };
-        ctx.Project = new Project { Directory = _root, Manifest = new ProjectManifest { Connections = { conn } } };
+        ctx.Project = new Project { Directory = root, Manifest = new ProjectManifest { Connections = { conn } } };
 
         var status = "";
         var tab = new EditorTabViewModel("items") { ConnectionId = conn.Id };
@@ -76,7 +86,18 @@ public class ContinuationPagingTests : IDisposable
         var exec = new ExecutionViewModel(ctx, dialogs);
         await exec.ExecuteAsync("select * from \"Items\"");
 
-        return new Harness(exec, tab.LastResult!, tab, executor, dialogs, settings, () => status);
+        return new Harness(exec, tab.LastResult!, tab, Underlying(executor), dialogs, settings, () => status, ctx,
+            provider, conn);
+    }
+
+    /// <summary>The <see cref="TokenExecutor"/> an executor is, or wraps.</summary>
+    private static TokenExecutor Underlying(IQueryExecutor executor)
+        => executor as TokenExecutor ?? ((IWraps)executor).Inner;
+
+    /// <summary>A test executor that delegates to a <see cref="TokenExecutor"/>.</summary>
+    internal interface IWraps
+    {
+        TokenExecutor Inner { get; }
     }
 
     private Task<Harness> RunOnce(int totalRows) => RunOnce(new TokenExecutor { TotalRows = totalRows });
@@ -408,10 +429,32 @@ public class ContinuationPagingTests : IDisposable
         /// <summary>Invoked with the 1-based continuation number before it is served.</summary>
         public Action<int>? BeforeContinuation { get; set; }
 
+        /// <summary>Tokens name the run that issued them (<c>r2t1</c>) rather than only their place in it
+        /// (<c>t1</c>), so a test can tell a re-run's token from the one it replaced.</summary>
+        public bool TokensNameTheRun { get; init; }
+
+        /// <summary>When set, a release throws this synchronously, before any task exists.</summary>
+        public Exception? ReleaseThrows { get; set; }
+
+        /// <summary>When set, a release returns a task faulted with this.</summary>
+        public Exception? ReleaseFaults { get; set; }
+
+        /// <summary>When set, a release does not end until this task does — so a test can tell a release that is
+        /// awaited from one that is only started, and see what is held while it is pending.</summary>
+        public Task? ReleaseGate { get; set; }
+
+        /// <summary>Runs when a release is asked for, before it answers — where a test reads what had already
+        /// happened (a session disposed, say) at the moment the release went out.</summary>
+        public Action? WhenReleaseAsked { get; set; }
+
         public int ExecuteCalls { get; private set; }
         public int OffsetCalls { get; private set; }
         public List<string> Continued { get; } = new();
         public List<int> MaxRowsAsked { get; } = new();
+
+        /// <summary>Every token handed to <see cref="ReleaseContinuationAsync"/>, in order — recorded before a
+        /// configured failure, so a release that throws is still seen to have been asked for.</summary>
+        public List<string> Released { get; } = new();
 
         private QueryResult Next(int want, bool notice)
         {
@@ -419,7 +462,9 @@ public class ContinuationPagingTests : IDisposable
             var rows = new object?[take][];
             for (var i = 0; i < take; i++) rows[i] = new object?[] { _served + i + 1 };
             _served += take;
-            var token = _served < TotalRows ? $"t{++_tokens}" : null;
+            var token = _served < TotalRows
+                ? TokensNameTheRun ? $"r{ExecuteCalls}t{++_tokens}" : $"t{++_tokens}"
+                : null;
 
             return new QueryResult(Columns, rows, take, TimeSpan.Zero, notice && token is not null ? Notice : null, null,
                 Truncated: token is not null)
@@ -476,5 +521,15 @@ public class ContinuationPagingTests : IDisposable
 
         public Task<IReadOnlyList<QueryResult>> ExecuteWriteAsync(IReadOnlyList<SqlWriteCommand> commands, CancellationToken ct)
             => throw new NotSupportedException();
+
+        // Not async: a synchronous throw has to leave this method as a throw, not as a faulted task.
+        public Task ReleaseContinuationAsync(string continuation, CancellationToken ct)
+        {
+            Released.Add(continuation);
+            WhenReleaseAsked?.Invoke();
+            if (ReleaseThrows is { } thrown) throw thrown;
+
+            return ReleaseFaults is { } faulted ? Task.FromException(faulted) : ReleaseGate ?? Task.CompletedTask;
+        }
     }
 }

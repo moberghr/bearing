@@ -322,6 +322,9 @@ public sealed partial class ShellViewModel
         // confirmation, and it has already been given. Deleting from disk has already done the same thing
         // by connection, so this is a no-op on that path.
         var dropped = _ctx.Close(directory);
+        // Its tabs have left AllTabs for good: close the server cursors their results held, where the session
+        // is still live (a delete from disk has already dropped its sessions, so there nothing is sent).
+        _ctx.Continuations.Sweep();
         if (await _ctx.Transactions.RollbackForTabsAsync(dropped, CancellationToken.None) is > 0 and var rolled)
             StatusText = rolled == 1
                 ? "Rolled back 1 uncommitted transaction."

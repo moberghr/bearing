@@ -404,6 +404,23 @@ public interface IQueryExecutor
     /// </summary>
     Task<QueryResult> ExecuteContinuationAsync(string continuation, int maxRows, CancellationToken ct)
         => throw new NotSupportedException("This engine's reads are not continued by token.");
+
+    /// <summary>
+    /// The rest of the read <paramref name="continuation"/> stands for will not be asked for: an engine whose token
+    /// holds a resource on the server (an Elasticsearch / OpenSearch SQL cursor) frees it now instead of leaving it
+    /// to expire.
+    /// <para>
+    /// <b>Best-effort and silent.</b> It never throws — not for a server error, a transport failure, a timeout, a
+    /// cancel, a disposed connection or a token it does not recognise — and it reports nothing. A release that did
+    /// not reach the server leaves the resource to expire there, as it would have without the call.
+    /// </para>
+    /// <para>
+    /// The default does nothing, which is the right answer for an engine with no tokens and for a token that holds
+    /// nothing on the server (DynamoDB's <c>NextToken</c>), so a host calls it for any engine without asking which.
+    /// Whoever holds a continuation it will not continue releases it; a token released is not continued afterwards.
+    /// </para>
+    /// </summary>
+    Task ReleaseContinuationAsync(string continuation, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>Where a transaction opened by <see cref="ITransactionScope"/> stands.</summary>

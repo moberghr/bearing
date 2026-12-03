@@ -41,17 +41,35 @@ namespace Bearing.Data.Search;
 /// the caller's did not — is a failure worded as the timeout; a server's own timeout error is the server's.
 /// </para>
 /// <para>
-/// <b>Nothing is kept between calls</b> except what travels in the continuation the caller hands back; a cursor
-/// left unread is left to expire on the server.
+/// <b>Nothing is kept between calls</b> except what travels in the continuation the caller hands back. A cursor
+/// nobody will read on is closed, best-effort: the holder of a continuation hands it to
+/// <see cref="ReleaseContinuationAsync"/>; <see cref="StreamRowsAsync"/> closes the one it still holds when it
+/// ends early; and <see cref="ExecuteAsync"/>, when a batch ends by an exception, closes the cursors of the
+/// statements that ran before it, whose results never reach the caller. A close is silent — it never throws and
+/// reports nothing — so a close that does not land, and a continuation nobody releases, leave the cursor to expire
+/// on the server (<see cref="CursorLifetime"/>).
 /// </para>
 /// </summary>
 public sealed class SearchQueryExecutor : IQueryExecutor
 {
     internal const string NothingToRun = "There is no statement to run.";
 
+    /// <summary>How long closing a cursor may take — its own clock, not the statement timeout: a close is sent when
+    /// nobody waits for its answer (a stream that ended, a result let go), so a server that does not answer holds
+    /// the caller up by this much at most.</summary>
+    internal static readonly TimeSpan ReleaseTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>The ceiling for a close's answer: both servers answer <c>{"succeeded":true}</c>, and its status is not
+    /// read either.</summary>
+    internal const long CloseResponseLimitBytes = 64L * 1024;
+
     private readonly SearchConnectionFactory _factory;
 
     public SearchQueryExecutor(SearchConnectionFactory factory) => _factory = factory;
+
+    /// <summary>This executor's close clock: <see cref="ReleaseTimeout"/>, shortened only by its tests (a server that
+    /// never answers, without waiting 5 s).</summary>
+    internal TimeSpan ReleaseWithin { get; init; } = ReleaseTimeout;
 
     private SearchEngine Engine => _factory.Engine;
 
@@ -77,7 +95,25 @@ public sealed class SearchQueryExecutor : IQueryExecutor
             // A bare ';' has nothing to send; it still counts, so statement N is the editor's statement N.
             if (statements[i].IsEmpty) continue;
 
-            var result = await RunStatementAsync(statements[i], i, options.MaxRows, ct).ConfigureAwait(false);
+            QueryResult result;
+
+            try
+            {
+                result = await RunStatementAsync(statements[i], i, options.MaxRows, ct).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The batch ends by an exception (the caller cancelled this statement): the results collected so far
+                // never reach the caller, so their cursors never left this executor and nobody else can close them.
+                // Closed together, on the close's own clock — not on the caller's token, which is cancelled and
+                // would send nothing. A close never throws, so what is rethrown is the exception that ended the batch.
+                await Task.WhenAll(results
+                        .Where(r => r.Continuation is not null)
+                        .Select(r => ReleaseContinuationAsync(r.Continuation!, CancellationToken.None)))
+                    .ConfigureAwait(false);
+                throw;
+            }
+
             results.Add(result with { StatementIndex = i });
 
             // Each statement is its own request, so the ones before a failure have run; the ones after it are not
@@ -149,12 +185,51 @@ public sealed class SearchQueryExecutor : IQueryExecutor
     }
 
     /// <summary>
+    /// Frees the server's cursor behind <paramref name="continuation"/>: one <c>POST</c> of the cursor alone to the
+    /// close path of the endpoint that issued it (<see cref="SearchProtocol.ClosePath"/>), through the connection's
+    /// one door, so sign-in, SigV4 and a tunnel apply as to any request. Bounded by <see cref="ReleaseTimeout"/>
+    /// (and <paramref name="ct"/>), not by the statement timeout. Sends nothing for a token this class did not write,
+    /// for another engine's token, or when <paramref name="ct"/> is already cancelled.
+    /// <para>
+    /// Silent, as the interface says: the answer's status is not read and every failure is swallowed. A close that
+    /// did not land leaves the cursor to expire on the server (<see cref="CursorLifetime"/>). Nothing is logged and no
+    /// message is built, so the cursor has no path into any text (§1.3).
+    /// </para>
+    /// </summary>
+    public async Task ReleaseContinuationAsync(string continuation, CancellationToken ct)
+    {
+        // A caller that has cancelled wants nothing more sent.
+        if (ct.IsCancellationRequested) return;
+
+        SearchContinuation state;
+
+        try
+        {
+            state = SearchContinuation.Decode(continuation);
+        }
+        catch (Exception)
+        {
+            // Not a token this class wrote (Decode's SearchContinuationException, which names nothing of the input):
+            // there is no cursor of ours in it to close, and the contract reports nothing.
+            return;
+        }
+
+        // A token another engine's connection issued would send its cursor to the wrong server.
+        if (state.Engine != Engine) return;
+
+        await CloseCursorAsync(state.Endpoint, state.Cursor, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// One statement from the start, read to the end — following the cursor on SQL — or to
     /// <see cref="QueryOptions.MaxRows"/>, which is exact here: the rows past it are dropped and the tail batch says
     /// <see cref="RowBatch.Truncated"/>. Kept for the contract's sake: the App continues these results through
     /// <see cref="ExecuteContinuationAsync"/>. Failures are thrown, as the interface says — the connection's timeout
     /// as a <see cref="TimeoutException"/> naming it, a server error as a <see cref="SearchServerException"/> — and
-    /// the connection's timeout covers the whole stream. A cursor left when the cap is reached is left to expire.
+    /// the connection's timeout covers the whole stream. A cursor still open when the stream ends early — the cap
+    /// reached, a later request failed, the consumer stopped reading — is closed on the way out, on its own
+    /// <see cref="ReleaseTimeout"/> rather than the caller's token; a close that fails is silent, and the cursor then
+    /// expires on the server.
     /// </summary>
     public async IAsyncEnumerable<RowBatch> StreamRowsAsync(
         string sql, QueryOptions options, [EnumeratorCancellation] CancellationToken ct)
@@ -186,51 +261,68 @@ public sealed class SearchQueryExecutor : IQueryExecutor
 
         var first = SearchProtocol.ParseFirstPage(endpoint, response);
 
-        // No result shape: nothing to stream (RowBatch's contract), but the statement has run.
-        if (first.Columns is not { Count: > 0 } declared) yield break;
-
-        var (layout, firstRows) = SearchValues.FirstPage(declared, first.Rows);
-        var columns = layout.Descriptors();
-        var pending = new List<object?[]>(firstRows);
+        // The cursor the server holds open for this read: the first page's, then each later page's as soon as that
+        // page was read. Set before the rows are converted, so a value that does not fit still leaves it in hand.
         var cursor = endpoint.Pages ? first.Cursor : null;
-        var yielded = 0;
-        var trimmed = false;
 
-        while (true)
+        try
         {
-            // The cap is exact on a stream: what passes it is dropped, and the tail says the read was cut.
-            if (max is { } most && yielded + pending.Count > most)
+            // No result shape: nothing to stream (RowBatch's contract), but the statement has run.
+            if (first.Columns is not { Count: > 0 } declared) yield break;
+
+            var (layout, firstRows) = SearchValues.FirstPage(declared, first.Rows);
+            var columns = layout.Descriptors();
+            var pending = new List<object?[]>(firstRows);
+            var yielded = 0;
+            var trimmed = false;
+
+            while (true)
             {
-                pending.RemoveRange(most - yielded, yielded + pending.Count - most);
-                trimmed = true;
+                // The cap is exact on a stream: what passes it is dropped, and the tail says the read was cut.
+                if (max is { } most && yielded + pending.Count > most)
+                {
+                    pending.RemoveRange(most - yielded, yielded + pending.Count - most);
+                    trimmed = true;
+                }
+
+                while (pending.Count >= batchSize)
+                {
+                    var chunk = pending.GetRange(0, batchSize);
+                    pending.RemoveRange(0, batchSize);
+                    yielded += chunk.Count;
+
+                    yield return new RowBatch(columns, chunk, Truncated: false);
+                }
+
+                if (cursor is null || (max is { } full && yielded + pending.Count >= full)) break;
+
+                var next = await StreamSendAsync(endpoint, SearchProtocol.ContinuationBody(endpoint, cursor), deadline, ct)
+                    .ConfigureAwait(false);
+                if (!next.IsSuccess)
+                {
+                    throw new SearchServerException(next.StatusCode, CursorRejected(cursor, next));
+                }
+
+                var page = SearchProtocol.ParseContinuationPage(endpoint, next, layout.Columns.Count);
+                cursor = page.Cursor;
+                pending.AddRange(SearchValues.LaterPage(layout, page.Rows));
             }
 
-            while (pending.Count >= batchSize)
-            {
-                var chunk = pending.GetRange(0, batchSize);
-                pending.RemoveRange(0, batchSize);
-                yielded += chunk.Count;
-
-                yield return new RowBatch(columns, chunk, Truncated: false);
-            }
-
-            if (cursor is null || (max is { } full && yielded + pending.Count >= full)) break;
-
-            var next = await StreamSendAsync(endpoint, SearchProtocol.ContinuationBody(endpoint, cursor), deadline, ct)
-                .ConfigureAwait(false);
-            if (!next.IsSuccess)
-            {
-                throw new SearchServerException(next.StatusCode, CursorRejected(cursor, next));
-            }
-
-            var page = SearchProtocol.ParseContinuationPage(endpoint, next, layout.Columns.Count);
-            pending.AddRange(SearchValues.LaterPage(layout, page.Rows));
-            cursor = page.Cursor;
+            // The tail, always (§5.7). A cursor left over — or rows the cap dropped — means the cap stopped the read,
+            // not the result's end.
+            yield return new RowBatch(columns, pending, Truncated: cursor is not null || trimmed);
         }
-
-        // The tail, always (§5.7). A cursor left over — or rows the cap dropped — means the cap stopped the read,
-        // not the result's end.
-        yield return new RowBatch(columns, pending, Truncated: cursor is not null || trimmed);
+        finally
+        {
+            // However the stream ended — the cap, a failed request, a consumer that stopped enumerating — a cursor
+            // still in hand is one nobody will read on, so it is closed. Not on the caller's token, which may be why
+            // the stream ended: on the close's own clock. The close swallows its own failures, so it never replaces
+            // the exception the stream is ending with. A read to its end holds no cursor and sends nothing.
+            if (cursor is not null)
+            {
+                await CloseCursorAsync(endpoint, cursor, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
     }
 
     public Task<QueryResult> ExecutePageAsync(
@@ -400,6 +492,36 @@ public sealed class SearchQueryExecutor : IQueryExecutor
     private const int MinCursorFragment = 8;
 
     // ---- requests, timeout, errors -----------------------------------------------------------------
+
+    /// <summary>
+    /// One close of <paramref name="cursor"/> on <paramref name="endpoint"/>'s close path, bounded by
+    /// <see cref="ReleaseWithin"/> linked to <paramref name="ct"/>. Never throws: the answer's status is not read and
+    /// every exception — a refused sign-in, a transport failure, the clock, a cancel, a disposed factory — is
+    /// swallowed (<see cref="IQueryExecutor.ReleaseContinuationAsync"/>'s contract).
+    /// </summary>
+    private async Task CloseCursorAsync(SearchEndpoint endpoint, string cursor, CancellationToken ct)
+    {
+        try
+        {
+            using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            bound.CancelAfter(ReleaseWithin);
+
+            await _factory
+                .SendAsync(
+                    HttpMethod.Post,
+                    SearchProtocol.ClosePath(endpoint),
+                    SearchProtocol.ContinuationBody(endpoint, cursor),
+                    CloseResponseLimitBytes,
+                    bound.Token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Best-effort by contract: a close that did not land leaves the cursor to expire on the server, which is
+            // where it stood before the call. Nothing is logged and no message is built — the cursor has no path into
+            // any text (§1.3).
+        }
+    }
 
     private Task<SearchResponse> SendCursorAsync(SearchContinuation state, CancellationToken ct)
         => _factory.SendAsync(

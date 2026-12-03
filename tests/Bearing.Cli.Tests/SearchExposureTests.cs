@@ -437,6 +437,309 @@ public class SearchExposureTests : IAsyncLifetime
         Assert.Equal(0, Executor.Continuations);
     }
 
+    // ---- a cursor the command will not read on is released before it exits -----------------------------
+    //
+    // Every continuation the command ends up holding goes to IQueryExecutor.ReleaseContinuationAsync, awaited
+    // (the process exits right after), started together, and never changing the answer, the exit code or the log.
+
+    [Theory]
+    [InlineData(Es)]
+    [InlineData(Os)]
+    public async Task A_query_that_stops_at_the_first_page_releases_that_pages_cursor_once_and_answers_as_before(
+        string engine)
+    {
+        var host = await HostAsync(engine);
+
+        var response = await host.QueryAsync(
+            new RunRequest(NameOf(engine), "select * from orders"), CancellationToken.None);
+
+        Assert.Equal([FakeSearchExecutor.CursorAt(FakeSearchExecutor.PageSize)], Executor.Released);
+        var set = Assert.Single(((QueryResponse)response).Results);
+        Assert.Equal(FakeSearchExecutor.PageSize, set.RowCount);
+        Assert.True(set.Truncated);
+        Assert.Null(set.StoppedBy);
+        Assert.DoesNotContain("cursor", CliRunner.Serialize(response));
+        Assert.DoesNotContain("cursor", TextTable.Render(response));
+    }
+
+    [Fact]
+    public async Task A_query_with_two_statements_that_both_have_more_rows_releases_both_cursors()
+    {
+        var host = await HostAsync(Es);
+
+        var response = (QueryResponse)await host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders; select * from orders"), CancellationToken.None);
+
+        Assert.All(response.Results, set => Assert.True(set.Truncated));
+        Assert.Equal(
+            [FakeSearchExecutor.CursorAt(10), FakeSearchExecutor.CursorAt(10, statementIndex: 1)],
+            Executor.Released.Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(Es, "from orders | limit 50")]
+    [InlineData(Os, "source=orders | head 50")]
+    public async Task A_query_whose_answer_has_no_cursor_releases_nothing(string engine, string sql)
+    {
+        var host = await HostAsync(engine);
+
+        await host.QueryAsync(new RunRequest(NameOf(engine), sql), CancellationToken.None);
+
+        Assert.Empty(Executor.Released);
+    }
+
+    /// <summary>The cap trims a first page that came back larger than asked (<see cref="BearingHost.Capped"/>) and drops its
+    /// cursor with the rows — so the cursor is the command's to close, not something left for the next page.</summary>
+    [Fact]
+    public async Task A_cursor_dropped_with_the_rows_the_cap_trimmed_is_released()
+    {
+        var host = await HostAsync(Es);
+        Executor.IgnoreRowCap = true;
+
+        var response = (QueryResponse)await host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders") { MaxRows = 3 }, CancellationToken.None);
+
+        var set = Assert.Single(response.Results);
+        Assert.Equal(3, set.RowCount);
+        Assert.True(set.Truncated);
+        Assert.Equal([FakeSearchExecutor.CursorAt(FakeSearchExecutor.PageSize)], Executor.Released);
+    }
+
+    [Theory]
+    [InlineData(Es, "orders.csv", 15)]
+    [InlineData(Es, "orders.xlsx", 15)]
+    [InlineData(Os, "orders.csv", 15)]
+    [InlineData(Os, "orders.xlsx", 15)]
+    [InlineData(Es, "orders.csv", FakeSearchExecutor.PageSize)]   // the cap falls on a page boundary
+    public async Task An_export_that_stops_at_max_rows_releases_the_cursor_it_was_holding(
+        string engine, string file, int cap)
+    {
+        var host = await HostAsync(engine);
+        var path = Path.Combine(_root, file);
+
+        var export = (ExportResponse)await host.QueryAsync(
+            new RunRequest(NameOf(engine), "select * from orders") { OutPath = path, MaxRows = cap },
+            CancellationToken.None);
+
+        Assert.Equal(cap, export.Rows);
+        Assert.True(export.Truncated);
+        Assert.Equal([FakeSearchExecutor.CursorAt(cap)], Executor.Released);
+        Assert.True(File.Exists(path));
+    }
+
+    [Theory]
+    [InlineData(Es, "orders.csv")]
+    [InlineData(Es, "orders.xlsx")]
+    [InlineData(Os, "orders.csv")]
+    [InlineData(Os, "orders.xlsx")]
+    public async Task An_export_read_to_the_last_row_releases_nothing(string engine, string file)
+    {
+        var host = await HostAsync(engine);
+
+        var export = (ExportResponse)await host.QueryAsync(
+            new RunRequest(NameOf(engine), "select * from orders") { OutPath = Path.Combine(_root, file) },
+            CancellationToken.None);
+
+        Assert.Equal(FakeSearchExecutor.Items, export.Rows);
+        Assert.False(export.Truncated);
+        Assert.Empty(Executor.Released);
+    }
+
+    /// <summary>A continuation page the server refuses ends the read. The streamed CSV throws it and the workbook
+    /// path hands it back as a failed result; either way the cursor the request used is still the command's to
+    /// close, and so is the cursor of every statement it never got to follow.</summary>
+    [Fact]
+    public async Task A_streamed_export_whose_next_page_fails_releases_the_cursor_it_was_holding()
+    {
+        var host = await HostAsync(Es);
+        Executor.FailContinuations = true;
+
+        await Assert.ThrowsAsync<CommandFailure>(() => host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders") { OutPath = Path.Combine(_root, "orders.csv") },
+            CancellationToken.None));
+
+        Assert.Equal([FakeSearchExecutor.CursorAt(10)], Executor.Released);
+        Assert.False(Assert.Single(_log.Entries).Success);
+    }
+
+    [Fact]
+    public async Task A_workbook_export_whose_next_page_fails_releases_the_cursor_in_hand_and_those_not_yet_followed()
+    {
+        var host = await HostAsync(Es);
+        Executor.FailContinuations = true;
+
+        await Assert.ThrowsAsync<CommandFailure>(() => host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders; select * from orders")
+            {
+                OutPath = Path.Combine(_root, "orders.xlsx"),
+            },
+            CancellationToken.None));
+
+        Assert.Equal(
+            [FakeSearchExecutor.CursorAt(10), FakeSearchExecutor.CursorAt(10, statementIndex: 1)],
+            Executor.Released.Order(StringComparer.Ordinal));
+        Assert.Equal(1, Executor.Continuations);   // the second statement was never followed
+    }
+
+    /// <summary>A close is not a statement: the log holds the one entry the query always had, with its own text,
+    /// row count and outcome, and nothing in it names a cursor.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("orders.csv")]
+    public async Task The_release_is_not_written_to_the_query_log(string? file)
+    {
+        var host = await HostAsync(Es);
+        var cap = file is null ? (int?)null : 15;
+
+        await host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders")
+            {
+                OutPath = file is null ? null : Path.Combine(_root, file),
+                MaxRows = cap,
+            },
+            CancellationToken.None);
+
+        Assert.NotEmpty(Executor.Released);
+        var entry = Assert.Single(_log.Entries);
+        Assert.True(entry.Success);
+        Assert.Equal("select * from orders", entry.SqlText);
+        Assert.Equal(cap ?? FakeSearchExecutor.PageSize, entry.RowCount);
+        Assert.Null(entry.ErrorMessage);
+        Assert.Equal(QueryOrigin.Cli, entry.Origin);
+        Assert.DoesNotContain("cursor", entry.ToString());
+    }
+
+    /// <summary>The close goes out only once the statement's log entry is written — so its clock had stopped, and the
+    /// logged duration is the statement's, never the close's (up to 5 s on a server that does not answer) — and once
+    /// an export's file is in place, on the plain query, the workbook and the streamed CSV alike. Pinned by what the
+    /// command had done when the release was asked for, not by timing.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("orders.csv")]
+    [InlineData("orders.xlsx")]
+    public async Task The_release_is_sent_after_the_statement_is_logged_and_the_file_is_in_place(string? file)
+    {
+        var host = await HostAsync(Es);
+        var path = file is null ? null : Path.Combine(_root, file);
+        var seen = new List<(int Logged, bool FileInPlace)>();
+        Executor.WhenReleaseAsked = () => seen.Add((_log.Entries.Count, path is null || File.Exists(path)));
+
+        await host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders") { OutPath = path, MaxRows = path is null ? null : 15 },
+            CancellationToken.None);
+
+        Assert.Equal([(1, true)], seen);
+        Assert.Single(Executor.Released);
+    }
+
+    /// <summary>The same when a page fails: the failure is logged first, then the cursor the failed request used is
+    /// released, on the streamed CSV and on the workbook.</summary>
+    [Theory]
+    [InlineData("orders.csv")]
+    [InlineData("orders.xlsx")]
+    public async Task A_failed_export_logs_its_failure_before_the_release_goes_out(string file)
+    {
+        var host = await HostAsync(Es);
+        Executor.FailContinuations = true;
+        var logged = new List<int>();
+        Executor.WhenReleaseAsked = () => logged.Add(_log.Entries.Count);
+
+        await Assert.ThrowsAsync<CommandFailure>(() => host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders") { OutPath = Path.Combine(_root, file) },
+            CancellationToken.None));
+
+        Assert.Equal([1], logged);
+        Assert.False(Assert.Single(_log.Entries).Success);
+        Assert.Equal([FakeSearchExecutor.CursorAt(10)], Executor.Released);
+    }
+
+    /// <summary>The executor's promise never to throw is its own. The command wraps the call, so a release that
+    /// throws, returns a faulted task or returns a cancelled one changes nothing the caller sees.</summary>
+    [Theory]
+    [InlineData(nameof(FakeSearchExecutor.ReleaseMode.ThrowsSynchronously))]
+    [InlineData(nameof(FakeSearchExecutor.ReleaseMode.ReturnsFaultedTask))]
+    [InlineData(nameof(FakeSearchExecutor.ReleaseMode.ReturnsCancelledTask))]
+    public async Task A_release_that_fails_does_not_change_the_answer_or_the_log(string mode)
+    {
+        var host = await HostAsync(Es);
+        var request = new RunRequest(NameOf(Es), "select * from orders");
+
+        var healthy = CliRunner.Serialize(await host.QueryAsync(request, CancellationToken.None));
+        Executor.OnRelease = Enum.Parse<FakeSearchExecutor.ReleaseMode>(mode);
+        var failing = CliRunner.Serialize(await host.QueryAsync(request, CancellationToken.None));
+
+        Assert.Equal(healthy, failing);
+        Assert.Equal(2, Executor.Released.Count);   // it was asked both times
+        Assert.Equal(2, _log.Entries.Count);
+        Assert.All(_log.Entries, entry =>
+        {
+            Assert.True(entry.Success);
+            Assert.Null(entry.ErrorMessage);
+        });
+    }
+
+    [Theory]
+    [InlineData("orders.csv")]
+    [InlineData("orders.xlsx")]
+    public async Task An_export_whose_release_throws_still_writes_its_file_and_answers(string file)
+    {
+        var host = await HostAsync(Es);
+        Executor.OnRelease = FakeSearchExecutor.ReleaseMode.ThrowsSynchronously;
+        var path = Path.Combine(_root, file);
+
+        var export = (ExportResponse)await host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders") { OutPath = path, MaxRows = 15 },
+            CancellationToken.None);
+
+        Assert.Equal(15, export.Rows);
+        Assert.True(export.Truncated);
+        Assert.True(File.Exists(path));
+        Assert.Equal([FakeSearchExecutor.CursorAt(15)], Executor.Released);
+        Assert.True(Assert.Single(_log.Entries).Success);
+    }
+
+    /// <summary>Awaited, not fire-and-forget (a process that exits abandons a request still in flight), and started
+    /// together so the wait is one bound rather than one per statement: both releases have been asked for while
+    /// neither has finished, and the command has not.</summary>
+    [Fact]
+    public async Task Releases_are_started_together_and_the_command_waits_for_them()
+    {
+        var host = await HostAsync(Es);
+        var gate = new TaskCompletionSource();
+        Executor.ReleaseGate = gate.Task;
+
+        var run = host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders; select * from orders"), CancellationToken.None);
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var asked = 0;
+        while ((asked = Executor.Released.Count) < 2 && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+
+        Assert.Equal(2, asked);   // the second was asked for while the first was still pending
+        Assert.False(run.IsCompleted);
+
+        gate.SetResult();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>Ctrl+C: a command whose own token is cancelled releases nothing — it is on its way out, and a
+    /// request begun now would only hold the exit.</summary>
+    [Fact]
+    public async Task A_cancelled_command_releases_nothing()
+    {
+        var host = await HostAsync(Es);
+        using var cancel = new CancellationTokenSource();
+        Executor.AfterExecute = cancel.Cancel;
+
+        var response = (QueryResponse)await host.QueryAsync(
+            new RunRequest(NameOf(Es), "select * from orders"), cancel.Token);
+
+        Assert.True(Assert.Single(response.Results).Truncated);
+        Assert.True(cancel.IsCancellationRequested);
+        Assert.Empty(Executor.Released);
+    }
+
     // ---- server notices (user decision 2026-11-21: the command carries them) --------------------------
 
     /// <summary>A partial ES|QL answer is not truncated — there is nothing more to read — so its notice is the only
@@ -915,6 +1218,41 @@ internal sealed class FakeSearchExecutor(ISqlDialect dialect) : IQueryExecutor
     /// <summary>Set to have every continuation page carry this as its <see cref="QueryResult.Notice"/>.</summary>
     public string? ContinuationNotice { get; set; }
 
+    /// <summary>Every continuation the command released, in the order the calls arrived. Not part of
+    /// <see cref="Calls"/>: a release is not a statement, and a refusal asserts that no statement was sent.</summary>
+    public List<string> Released { get; } = [];
+
+    /// <summary>How <see cref="ReleaseContinuationAsync"/> answers; the real executor never fails, so this is how a
+    /// test shows the command does not depend on that.</summary>
+    public ReleaseMode OnRelease { get; set; }
+
+    /// <summary>When set, a release does not finish until this task does — to show the command waits for it, and
+    /// that it starts every release before waiting for any.</summary>
+    public Task? ReleaseGate { get; set; }
+
+    /// <summary>Runs when a release is asked for, before it answers — where a test reads what the command had already
+    /// done (the log entry written, the file in place) at the moment the close went out.</summary>
+    public Action? WhenReleaseAsked { get; set; }
+
+    /// <summary>Set to have the first page ignore the row cap it was asked for (as a filtered DynamoDB read can),
+    /// so the command has rows to trim and a cursor to drop with them.</summary>
+    public bool IgnoreRowCap { get; set; }
+
+    /// <summary>Set to have every continuation call answer with a server error instead of a page.</summary>
+    public bool FailContinuations { get; set; }
+
+    /// <summary>Runs after a first-page call has built its answer, before it returns — where a test cancels the
+    /// command's own token.</summary>
+    public Action? AfterExecute { get; set; }
+
+    public enum ReleaseMode
+    {
+        Succeeds,
+        ThrowsSynchronously,
+        ReturnsFaultedTask,
+        ReturnsCancelledTask,
+    }
+
     public Task<IReadOnlyList<QueryResult>> ExecuteAsync(string sql, QueryOptions options, CancellationToken ct)
     {
         Executes++;
@@ -930,11 +1268,13 @@ internal sealed class FakeSearchExecutor(ISqlDialect dialect) : IQueryExecutor
             {
                 results.Add(IsPiped(text)
                     ? Whole(index)
-                    : Page(0, options.MaxRows ?? PageSize, index) with { Notice = FirstPageNotice });
+                    : Page(0, IgnoreRowCap ? PageSize : options.MaxRows ?? PageSize, index) with { Notice = FirstPageNotice });
             }
 
             index++;
         }
+
+        AfterExecute?.Invoke();
 
         return Task.FromResult<IReadOnlyList<QueryResult>>(results);
     }
@@ -944,10 +1284,31 @@ internal sealed class FakeSearchExecutor(ISqlDialect dialect) : IQueryExecutor
         Continuations++;
         ContinuationAsks.Add(maxRows);
 
-        return Task.FromResult(Page(int.Parse(continuation["cursor:".Length..]), maxRows, statementIndex: 0) with
+        if (FailContinuations)
         {
-            Notice = ContinuationNotice,
-        });
+            return Task.FromResult(new QueryResult(
+                [], [], 0, TimeSpan.Zero, null, new QueryError("the cursor could not be read", null, null), Truncated: false));
+        }
+
+        var offset = int.Parse(continuation["cursor:".Length..].Split(':')[0]);
+
+        return Task.FromResult(Page(offset, maxRows, statementIndex: 0) with { Notice = ContinuationNotice });
+    }
+
+    /// <summary>Not <c>async</c>, so <see cref="ReleaseMode.ThrowsSynchronously"/> throws from the call itself, as an
+    /// implementation that fails before it returns a task would.</summary>
+    public Task ReleaseContinuationAsync(string continuation, CancellationToken ct)
+    {
+        Released.Add(continuation);
+        WhenReleaseAsked?.Invoke();
+
+        return OnRelease switch
+        {
+            ReleaseMode.ThrowsSynchronously => throw new InvalidOperationException("the close failed"),
+            ReleaseMode.ReturnsFaultedTask => Task.FromException(new InvalidOperationException("the close failed")),
+            ReleaseMode.ReturnsCancelledTask => Task.FromCanceled(new CancellationToken(canceled: true)),
+            _ => ReleaseGate ?? Task.CompletedTask,
+        };
     }
 
     public IAsyncEnumerable<RowBatch> StreamRowsAsync(string sql, QueryOptions options, CancellationToken ct)
@@ -1011,9 +1372,14 @@ internal sealed class FakeSearchExecutor(ISqlDialect dialect) : IQueryExecutor
         return new QueryResult(Columns, rows, rows.Count, TimeSpan.FromMilliseconds(1), null, null, Truncated: end < Items)
         {
             StatementIndex = statementIndex,
-            Continuation = end < Items ? $"cursor:{end}" : null,
+            Continuation = end < Items ? CursorAt(end, statementIndex) : null,
         };
     }
+
+    /// <summary>The cursor after <paramref name="end"/> rows: <c>cursor:N</c> for the first statement, and
+    /// <c>cursor:N:sK</c> for statement K, so two statements' cursors can be told apart.</summary>
+    public static string CursorAt(int end, int statementIndex = 0)
+        => statementIndex == 0 ? $"cursor:{end}" : $"cursor:{end}:s{statementIndex}";
 
     private static async IAsyncEnumerable<RowBatch> Empty([EnumeratorCancellation] CancellationToken ct)
     {

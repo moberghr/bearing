@@ -2,6 +2,7 @@ using System;
 using System.Collections.ObjectModel;
 using System.Linq;
 using Bearing.App.Connections;
+using Bearing.App.Results;
 using Bearing.App.Settings;
 using Bearing.App.ViewModels;
 using Bearing.Core.Data;
@@ -62,6 +63,7 @@ public sealed class WorkspaceContext
         // connections. The app still passes nothing and gets the real one.
         Schema = schema ?? new SchemaBrowser(providers, () => Credentials);
         Transactions = new TabTransactions(Sessions, providers, QueryLog);
+        Continuations = new ContinuationReleases(Sessions, () => TabsHoldingResults);
         // Handed the *saved* lookup, never EffectiveConnection — see CommitModes for why that distinction
         // is the whole correctness of the override.
         CommitModes = new CommitModes(FindConnection);
@@ -96,6 +98,10 @@ public sealed class WorkspaceContext
     /// execution view-model because four other concerns have to ask: the tab strip's close, the connection
     /// toggle and database picker, the quit guard and the status chip.</summary>
     public TabTransactions Transactions { get; }
+
+    /// <summary>Releases the server paging token of a result no tab holds any more. Here rather than on the
+    /// execution view-model because the tab strip, the project removal, Back and quit all sweep it too.</summary>
+    public ContinuationReleases Continuations { get; }
 
     /// <summary>Commit mode flipped for this session, per connection (#131). Read through
     /// <see cref="EffectiveConnection"/> rather than directly — the toolbar pill is the only thing that
@@ -245,6 +251,39 @@ public sealed class WorkspaceContext
     /// whichever project is active, so no tab appears twice.</summary>
     public IEnumerable<EditorTabViewModel> AllTabs
         => Tabs.Concat(_open.Values.SelectMany(w => w.ParkedTabs));
+
+    // ---- tabs in transit ----------------------------------------------------------------------
+    // Held strongly, and only until the mover says the move is over: ExternalScripts.MoveToProjectAsync ends the
+    // transit on every path — adopted, dropped, or an exception — so no rule here depends on when a tab is collected.
+    private readonly List<EditorTabViewModel> _inTransit = new();
+
+    /// <summary>
+    /// Tabs taken off a strip on their way to another project (<see cref="BeginTransit"/>) whose move has not ended
+    /// yet (<see cref="EndTransit"/>). They are in no tab list for that moment — not <see cref="Tabs"/>, not any parked
+    /// list — and are deliberately not in <see cref="AllTabs"/>: autosave and the quit guard have nothing to do for a
+    /// tab in transit (it was flushed before it left, and a tab holding a transaction or pending edits is never
+    /// moved). Only <see cref="Continuations"/> asks (<see cref="TabsHoldingResults"/>), because the tab still holds
+    /// its results and may page them again.
+    /// </summary>
+    internal IReadOnlyList<EditorTabViewModel> InTransit => _inTransit;
+
+    /// <summary>
+    /// Every tab that can hold a result, which is what <see cref="Continuations"/> sweeps over: <see cref="AllTabs"/>
+    /// (parked ones included — a project switch is not a discard) and the tabs <see cref="InTransit"/> to another
+    /// project, which are in no list until adopted.
+    /// </summary>
+    internal IEnumerable<EditorTabViewModel> TabsHoldingResults => AllTabs.Concat(_inTransit);
+
+    /// <summary>A tab has left its strip for another project (<c>WorkspaceViewModel.Detach</c>): count it as
+    /// holding its results until <see cref="EndTransit"/>.</summary>
+    internal void BeginTransit(EditorTabViewModel tab)
+    {
+        if (!_inTransit.Contains(tab)) _inTransit.Add(tab);
+    }
+
+    /// <summary>The move is over: the tab is on a strip again (<c>WorkspaceViewModel.Adopt</c>), or the mover dropped
+    /// it. Returns whether it was still in transit — false once an adoption has ended it.</summary>
+    internal bool EndTransit(EditorTabViewModel tab) => _inTransit.Remove(tab);
 
     private EditorTabViewModel? _selectedTab;
 

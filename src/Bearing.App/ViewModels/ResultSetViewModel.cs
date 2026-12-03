@@ -303,6 +303,26 @@ public sealed partial class ResultSetViewModel : ObservableObject
         AppendPage(rows, hasMore: continuation is not null);
     }
 
+    /// <summary>
+    /// Hand over the token and forget it: the read will not be continued from here (<c>ContinuationReleases</c>
+    /// releases it on the server). Null when the set held none.
+    /// <para>
+    /// The set stays what it is — a result with more rows — and loses the way to fetch them, so it is cut short
+    /// (<see cref="IsCutShort"/>): "first N rows, more not loaded", no load more, no fetch all, and export refuses
+    /// it. It must never read as complete (§5.8): a released set is normally one no tab holds, but one that is
+    /// still on screen would otherwise pass off the rows it has as the whole answer.
+    /// </para>
+    /// </summary>
+    public string? TakeContinuation()
+    {
+        var token = Continuation;
+        if (token is null) return null;
+        Continuation = null;
+        IsPageable = false;
+
+        return token;
+    }
+
     /// <summary>Notify the live row-count surfaces (meta row count + count-on-demand) after a change.</summary>
     private void RaiseRowCount()
     {

@@ -102,6 +102,26 @@ Measured against Elasticsearch 9.5.6 and OpenSearch 3.10.0 containers (`SearchLi
   cursor and no warning — so nothing is said; never guess from a row count. ES|QL, PPL and cursor-less answers are returned **whole**, `Truncated` false: `MaxRows`
   is not applied (cutting would hide rows nothing can fetch again); a host that must cap trims and says so
   (`BearingHost.Capped`). Count is never offered.
+- **A cursor nobody will read on is closed** (`IQueryExecutor.ReleaseContinuationAsync`, `/_sql/close`,
+  `/_plugins/_sql/close`): best-effort and silent — one request through the one door, own 5 s bound, never throws;
+  the default member does nothing (DynamoDB). Closed: the cursor `StreamRowsAsync` holds when it stops early; the
+cursors of a batch's earlier statements when `ExecuteAsync` ends by an exception (own clock; a batch that returns,
+error included, hands them to the caller); every
+  cursor the `bearing` command ends up holding (awaited before exit); in the App, the cursor of a result no tab
+  holds any more (`Results/ContinuationReleases` — reachability over every tab, parked ones included, swept when a
+  run settles, a page lands, a tab or project is removed and after Back; a zone's ✕, a zone taken into the pane, a
+  script reload or a moved tab wait for the next sweep), and every tracked cursor at quit. A tab in transit to
+  another project (`WorkspaceViewModel.Detach` … `Adopt`, in no tab list meanwhile) counts as holding its results
+  (`WorkspaceContext.InTransit`, held strongly; the sweep walks `TabsHoldingResults`); it is not in `AllTabs`. The
+  mover ends the transit on every path (`ExternalScripts.MoveToProjectAsync`'s `finally`): adopted, it already has;
+  dropped (the target already shows the file) or thrown, it ends it and sweeps, so that tab's cursors go at once. The command releases after its clock stops and its log entry is written, never inside the timed
+  span (`FollowContinuationsAsync` / `ContinuedRowsAsync` hand their tokens out). **Not closed:** with no
+  live session (a release never connects or prompts — it expires on the server); a cancelled `bearing` command;
+  a project switch, disconnect, eviction, lost tunnel or connection edit (the result stays on screen). Quit is an
+  attempt, not a guarantee: `DisposeSessionsAsync` starts the releases while the sessions are live
+  (`ContinuationReleases.StartReleasingAll`, swallowed if it throws) and then disposes every session **at once,
+  without waiting** — no engine's cleanup waits on a close; one the disposal cuts off expires on the server. A released result has no token and is **cut short**, never complete (`ResultSetViewModel.TakeContinuation`
+  → `IsCutShort`, §5.8): it still says more rows exist, cannot page, and export refuses it.
 - **`QueryResult.Notice`, not `Message`:** the server's warnings (headers and body, each cut at 500 chars) go to
   `Notice`; the App's status line appends every distinct notice of the run, in result order (a continuation
   page's is not shown). The `bearing` command carries each result's as `notice` (trimmed, absent when blank —

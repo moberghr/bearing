@@ -222,6 +222,17 @@ public sealed partial class EditorTabViewModel : ObservableObject, IResultFrames
     /// <summary>The sets on the pane's Back stack.</summary>
     public IEnumerable<ResultSetViewModel> StashedSets => _resultHistory.Sets;
 
+    /// <summary>
+    /// Every set this tab still holds anywhere: the pane and its Back stack, every inline zone and its Back stack,
+    /// and the frames a run replaced until <see cref="TakeReplacedByRun"/> has taken them (frames with edits made
+    /// during the run are pushed back from there). One set is often held in several of these at once, so a set
+    /// has left the tab only when it is in none — the answer <c>ContinuationReleases</c> asks for.
+    /// </summary>
+    public IEnumerable<ResultSetViewModel> HeldSets
+        => AllSets
+            .Concat(_inlineZones.SelectMany(z => z.AllSets))
+            .Concat(ReplacedByRun.SelectMany(frame => frame));
+
     /// <summary>Unsaved grid edits anywhere on this tab — the pane's frames and every inline zone's.</summary>
     public int PendingEditCount
         => PendingEdits.Count(System.Linq.Enumerable.Concat(AllSets,

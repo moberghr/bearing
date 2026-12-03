@@ -7,7 +7,7 @@ namespace Bearing.Data.Tests;
 
 /// <summary>
 /// <see cref="SearchProtocol"/>: the exact request bodies for the four endpoints and their two continuations,
-/// and every answer shape read into one neutral page — columns, rows, cursor, notice — with anything else a
+/// the two close paths, and every answer shape read into one neutral page — columns, rows, cursor, notice — with anything else a
 /// typed protocol error (SC9). Response bodies follow the shapes the vendors document (research notes); the live
 /// tests (SC13–SC15) hold them to real servers.
 /// </summary>
@@ -72,6 +72,26 @@ public class SearchProtocolTests
     {
         Assert.Throws<InvalidOperationException>(() => SearchProtocol.ContinuationBody(EsQl, "x"));
         Assert.Throws<InvalidOperationException>(() => SearchProtocol.ContinuationBody(Ppl, "x"));
+    }
+
+    /// <summary>The close a cursor Bearing will not read on is sent to: the paths the live
+    /// <c>Measured_2_closed_and_unknown_cursor_errors</c> closes a cursor on, with the continuation's own body.</summary>
+    [Theory]
+    [InlineData(nameof(SearchEngine.Elasticsearch), "/_sql/close")]
+    [InlineData(nameof(SearchEngine.OpenSearch), "/_plugins/_sql/close")]
+    public void A_cursor_is_closed_on_its_engines_close_path_with_the_cursor_alone(string engineName, string path)
+    {
+        var endpoint = SearchProtocol.EndpointFor(Enum.Parse<SearchEngine>(engineName), SearchLanguage.Sql);
+
+        Assert.Equal(path, SearchProtocol.ClosePath(endpoint));
+        AssertBody(SearchProtocol.ContinuationBody(endpoint, "d:eyJhIjoxfQ"), ("cursor", "d:eyJhIjoxfQ"));
+    }
+
+    [Fact]
+    public void A_piped_language_has_no_cursor_to_close()
+    {
+        Assert.Throws<InvalidOperationException>(() => SearchProtocol.ClosePath(EsQl));
+        Assert.Throws<InvalidOperationException>(() => SearchProtocol.ClosePath(Ppl));
     }
 
     [Theory]

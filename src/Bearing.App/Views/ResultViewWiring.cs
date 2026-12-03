@@ -87,6 +87,7 @@ internal sealed class ResultViewWiring(
                 }
             }
             target.GoBack();
+            shell.ReleaseUnheldContinuations();   // the popped frame's server cursors, if nothing else holds it
             loss.Discard();   // a no-op when nothing was pending
             render();
             // A zone's frame whose edits only the hidden pane also holds: kept there, and said so, like ✕.
