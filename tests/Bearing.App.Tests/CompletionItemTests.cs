@@ -49,6 +49,23 @@ public class CompletionItemTests
         Assert.Equal(glyphs.Length, glyphs.Distinct().Count());
     }
 
+    /// <summary>AvaloniaEdit opens a second popup beside the list for any non-null description, so a row
+    /// with none must say null — not its own label again.</summary>
+    [Fact]
+    public void A_row_without_a_description_has_none()
+    {
+        Assert.Null(Item(SuggestionKind.Keyword).Description);
+
+        var described = new BearingCompletionData(new Suggestion
+        {
+            DisplayText = "orders",
+            ReplacementText = "orders",
+            Kind = SuggestionKind.Table,
+            Description = "Table: public.orders",
+        });
+        Assert.Equal("Table: public.orders", described.Description);
+    }
+
     [Fact]
     public void Filtering_text_stays_the_bare_name_while_insertion_carries_the_sql()
     {
