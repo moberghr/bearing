@@ -16,10 +16,11 @@ public interface IAppLauncher
 
     /// <summary>
     /// Open these scripts in Bearing: in the window that is already open if there is one — its current
-    /// project — and otherwise in a new window, which opens them in the last project used. Null means they
-    /// were handed over; like <see cref="Launch"/>, nothing waits for the window.
+    /// project — and otherwise in a new window, which opens them in the last project used. When the request
+    /// names a connection, the window puts each new tab on it. Null means they were handed over; like
+    /// <see cref="Launch"/>, nothing waits for the window.
     /// </summary>
-    Task<string?> OpenAsync(IReadOnlyList<string> files);
+    Task<string?> OpenAsync(ScriptOpenRequest request);
 }
 
 /// <summary>
@@ -39,8 +40,9 @@ public sealed class AppLauncher : IAppLauncher
 
     public string? Launch() => Launch([]);
 
-    public async Task<string?> OpenAsync(IReadOnlyList<string> files)
+    public async Task<string?> OpenAsync(ScriptOpenRequest request)
     {
+        var files = request.Paths;
         // Absolute before anything leaves this process: the window has its own working directory, and on
         // macOS `open` starts it in `/`, so a relative path would name a different file there.
         var paths = new List<string>();
@@ -56,8 +58,29 @@ public sealed class AppLauncher : IAppLauncher
             paths.Add(path);
         }
 
-        if (await ScriptOpenChannel.TrySendAsync(paths).ConfigureAwait(false)) return null;
-        return Launch(paths);
+        var absolute = request with { Paths = paths };
+        switch (await ScriptOpenChannel.SendAsync(absolute).ConfigureAwait(false))
+        {
+            case ScriptOpenChannel.Delivery.Accepted:
+                return null;
+
+            // A window is there and did not take a request naming a connection or database — most likely one
+            // older than this command, which refuses the version rather than opening the scripts without them.
+            // Starting a second window instead would put the same project in two processes, each writing its
+            // session.json over the other's (see ScriptOpenChannel), so say so and leave it to the person.
+            case ScriptOpenChannel.Delivery.NotAccepted when absolute.NamesTarget:
+                return "A Bearing window is open but did not take the scripts with --connection/--database — it "
+                       + "may be an older version than this command, or busy. Try again, restart Bearing, or open "
+                       + "them without those options.";
+
+            // Cannot go down the pipe intact, and a window may be open — so a launch could be the second window.
+            // Paths have always fallen through to a launch here (unchanged); a connection or database name is
+            // new, and refusing it is cheaper than finding out.
+            case ScriptOpenChannel.Delivery.Unsendable when absolute.NamesTarget:
+                return "A connection or database name cannot contain a line break.";
+        }
+
+        return Launch(absolute.ToArguments());
     }
 
     private static string? Launch(IReadOnlyList<string> arguments)

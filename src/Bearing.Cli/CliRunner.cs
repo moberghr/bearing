@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bearing.Cli.Tools;
+using Bearing.Persistence;
 
 namespace Bearing.Cli;
 
@@ -49,7 +50,8 @@ public static class CliRunner
         {
             // Like launching: no project, no connection. Which project the scripts land in is the window's
             // call — the one on screen, or the last one used.
-            if (await app.OpenAsync(options.OpenFiles).ConfigureAwait(false) is { } failure)
+            var request = new ScriptOpenRequest(options.OpenFiles, options.OpenConnection, options.OpenDatabase);
+            if (await app.OpenAsync(request).ConfigureAwait(false) is { } failure)
             {
                 await stderr.WriteLineAsync(failure);
                 return Failed;

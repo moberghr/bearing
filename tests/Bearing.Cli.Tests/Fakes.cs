@@ -1,3 +1,4 @@
+using Bearing.Persistence;
 using System.Text.Json.Nodes;
 using Bearing.Cli;
 using Bearing.Cli.Tools;
@@ -93,9 +94,13 @@ internal sealed class FakeAppLauncher : IAppLauncher
     /// <summary>Every script list it was asked to open, in order.</summary>
     public List<IReadOnlyList<string>> Opened { get; } = [];
 
-    public Task<string?> OpenAsync(IReadOnlyList<string> files)
+    /// <summary>Every whole request, connection and database included.</summary>
+    public List<ScriptOpenRequest> Requests { get; } = [];
+
+    public Task<string?> OpenAsync(ScriptOpenRequest request)
     {
-        Opened.Add(files);
+        Opened.Add(request.Paths);
+        Requests.Add(request);
         return Task.FromResult(FailWith);
     }
 }

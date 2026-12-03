@@ -39,6 +39,8 @@ thing that holds against the account it runs under. The control that holds is th
 
 ```
 bearing                                Open the Bearing window.
+bearing <file.sql> [...] [--connection <name>] [--database <db>]
+                                       Open scripts in the window (see below).
 bearing [--project <dir>] [--table | --tsv] <command> [arguments]
 
   connections                        The exposed connections: name, engine, environment. Also
@@ -310,6 +312,42 @@ window). It is round that way because a command has to be a console program — 
 cannot write to a pipe or return a useful exit code — and the name people already know should be the one
 they can type. The Start Menu entry and the macOS bundle point at `bearing-app`, and `bearing` with no
 arguments starts exactly that, so nothing about opening Bearing changes.
+
+## Opening scripts
+
+```console
+$ bearing report.sql
+$ bearing report.sql checks.sql --connection reporting --database analytics
+$ bearing report.sql --database staging
+```
+
+A `.sql` argument is a script to open, not a command (`./query.sql` opens a file called that). The scripts
+open in the Bearing window that is already open — in its current project — or, when none is, in a new
+window on the last project used. The file stays where it is on disk; its tab's menu copies it into the
+project or moves it to another one. Without options a new tab gets the project's default connection, as it
+always has.
+
+`--connection <name>` puts each newly opened tab on the connection of that name in the project the scripts
+open in. `--database <db>` sets the tab's database — on the named connection, or, without `--connection`, on
+the connection the tab gets anyway (the project's default). Either works alone. They are the only options
+opening scripts takes; anything else is refused by name, and a blank value is a missing one. The status line
+for each script names the connection and database it was set to.
+
+- **Nothing connects.** The tab is assigned exactly as the connection picker would assign it; the server is
+  reached when you run, as always.
+- **Any connection in the project can be named, exposed or not.** This only sets a tab in your own window
+  and reads nothing back — the command prints nothing but a usage error — so it is not the exposure rule the
+  query commands follow, and it does not widen it.
+- **The name is matched as the query commands match it**, ignoring case. A name that matches nothing, or
+  more than one connection, still opens the scripts; the window's status line says why the tab was not set
+  (and the database is not set either — it was asked for on that connection).
+- **The database is not checked when the tab is set** — Bearing would have to connect to list them. The
+  status line says so, and the first run reports a database that does not exist. A `--database` with no
+  connection to apply to (no `--connection`, and the project has no default) still opens the script and says so.
+- A script that is already open keeps its tab and its connection.
+- A window older than the command does not understand a request that names a connection or a database. It
+  opens nothing, and the command says so rather than starting a second window on the same project; restart
+  Bearing.
 
 ## Registering it with an agent
 

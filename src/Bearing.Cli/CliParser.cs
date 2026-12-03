@@ -77,6 +77,17 @@ public sealed record CliOptions
     /// </summary>
     public IReadOnlyList<string> OpenFiles { get; init; } = [];
 
+    /// <summary>`--connection`: with <see cref="OpenFiles"/> only — the connection, by name, the window puts each
+    /// new tab on. Any connection in the project may be named, exposed or not: this assigns a tab in the user's
+    /// own window and reads nothing back, so it is not the query commands' exposure rule (§1.11) and does not
+    /// widen it.</summary>
+    public string? OpenConnection { get; init; }
+
+    /// <summary>`--database`: with <see cref="OpenFiles"/> only — the database each new tab is set to, on
+    /// <see cref="OpenConnection"/> when one is named and otherwise on the connection the tab gets anyway (the
+    /// project's default).</summary>
+    public string? OpenDatabase { get; init; }
+
     /// <summary>Set when the arguments could not be understood; nothing else is meaningful then.</summary>
     public string? Error { get; init; }
 }
@@ -187,6 +198,16 @@ public static class CliParser
                     options = options with { TimeoutSeconds = timeout };
                     break;
 
+                case "--connection":
+                    if (Next(args, ref i) is not { } connection) return Missing("--connection", "a connection name");
+                    options = options with { OpenConnection = connection };
+                    break;
+
+                case "--database":
+                    if (Next(args, ref i) is not { } database) return Missing("--database", "a database name");
+                    options = options with { OpenDatabase = database };
+                    break;
+
                 case "--analyze" or "--analyse":
                     options = options with { Analyze = true };
                     break;
@@ -210,8 +231,15 @@ public static class CliParser
             // Opening a file is the window's business, and none of the query options mean anything to it.
             // Named rather than ignored, as a command's stray option is.
             if (HasAnyOption(options))
-                return Error("Opening a script takes no options — just `bearing <file.sql>`.");
-            return new CliOptions { OpenFiles = positional };
+                return Error(
+                    "Opening a script takes only --connection and --database — "
+                    + "`bearing <file.sql> [--connection <name>] [--database <db>]`.");
+            return new CliOptions
+            {
+                OpenFiles = positional,
+                OpenConnection = options.OpenConnection,
+                OpenDatabase = options.OpenDatabase,
+            };
         }
 
         if (!IsCommand(command))
@@ -249,6 +277,11 @@ public static class CliParser
         // any of them is asking for something that will not happen.
         if (o.Command != Commands.Query && (o.MaxRows is not null || o.UnlimitedRows))
             return Error($"`{o.Command}` does not take --max-rows.");
+        // A query command's connection is its first argument, and it does not take a database: one that sets
+        // one on a script's tab is not what these do.
+        if (o.OpenConnection is not null)
+            return Error($"`{o.Command}` does not take --connection — the connection is its first argument.");
+        if (o.OpenDatabase is not null) return Error($"`{o.Command}` does not take --database.");
         if (o.Command == Commands.Explain && o.Out is not null)
             return Error("`explain` prints a plan; --out writes rows, so the two do not go together.");
 

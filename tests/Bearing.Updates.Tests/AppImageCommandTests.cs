@@ -57,6 +57,28 @@ public class AppImageCommandTests
         Assert.False(Forward(Image, "--demo", "a.sql"));
     }
 
+    /// <summary>
+    /// `bearing file.sql --connection prod` is still opening a script: the window reads the options itself, and
+    /// their values are taken whole — a connection called `query` is not a command.
+    /// </summary>
+    [Fact]
+    public void Scripts_with_a_connection_stay_with_the_window()
+    {
+        Assert.False(Forward(Image, "a.sql", "--connection", "prod"));
+        Assert.False(Forward(Image, "--connection", "query", "--database", "db", "a.sql", "b.sql"));
+        Assert.False(Forward(Image, "a.sql", "--database", "staging"));
+    }
+
+    /// <summary>Without a script the options mean nothing to the window; a dangling one is a usage error. Both
+    /// are the command's to say.</summary>
+    [Fact]
+    public void Connection_options_without_a_script_go_to_the_cli()
+    {
+        Assert.True(Forward(Image, "--connection", "prod"));
+        Assert.True(Forward(Image, "a.sql", "--connection"));
+        Assert.True(Forward(Image, "query", "prod", "--connection", "x"));
+    }
+
     /// <summary>A script inside a command is that command's argument, not a file to open.</summary>
     [Fact]
     public void A_script_beside_a_command_still_goes_to_the_cli()
