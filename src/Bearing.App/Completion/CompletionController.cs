@@ -152,6 +152,9 @@ internal sealed class CompletionController
         var snapshot = _snapshot() ?? Bearing.Core.Schema.SchemaSnapshot.Empty;
 
         var caret = _editor.CaretOffset;
+        // What the answer will be about — see the stale check after the await.
+        var document = _editor.Document;
+        var version = document.Version;
         // Scope completion to the statement at the caret so earlier statements in a multi-statement
         // buffer can't leak sources/aliases into the current one. Offsets are shifted back on Show.
         var stmt = Bearing.Sql.StatementSplitter.StatementAt(_dialect(), _editor.Text, caret);
@@ -195,7 +198,27 @@ internal sealed class CompletionController
         _loggedFault = null;
 
         if (generation != _generation) return; // a newer keystroke superseded this
+
+        // The parse ran on a thread of its own while the editor stayed live, and the generation above only
+        // counts *requests*: typing on restarts the debounce without starting one, and Backspace and the
+        // arrow keys start nothing at all. An answer for a buffer or caret that has since moved carries a
+        // replacement span that no longer means what it meant — shown anyway, Enter turned `se` + `lec`
+        // into `SELECT lec`, and after four backspaces ate the ` whe` that followed the word. Dropped
+        // rather than rebased: a typed letter has already restarted the debounce, so the request that
+        // describes the buffer as it now is follows on its own.
+        if (IsStale(document, version, caret)) return;
+
         Show(result, baseOffset);
+    }
+
+    /// <summary>Whether the editor has moved on from the buffer and caret a request was made against: a
+    /// different document, any edit to it, or the caret somewhere else.</summary>
+    private bool IsStale(AvaloniaEdit.Document.TextDocument document,
+        AvaloniaEdit.Document.ITextSourceVersion? version, int caret)
+    {
+        if (!ReferenceEquals(document, _editor.Document) || _editor.CaretOffset != caret) return true;
+        // No version to compare (a document that tracks none) is not evidence of a change.
+        return version is not null && document.Version is { } now && now.CompareAge(version) != 0;
     }
 
     private void Show(CompletionResult result, int baseOffset)
