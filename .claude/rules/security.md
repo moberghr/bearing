@@ -190,8 +190,13 @@ holds before selecting `*` or an options bag.
 - **Transport is the typed `TlsMode`** (§1.4): `Disable` http; `Require` https accepting any certificate — **never
   call it verified**; `VerifyCa` trusted chain, host name unchecked; `VerifyFull` the platform's validation.
   `Prefer` is https under Require's rule and falls back to http **only on a TLS handshake failure** (not a refusal,
-  timeout, HTTP error or certificate), settled by the first answered request. OS trust store only. **Redirects are
-  never followed** (a 3xx is an error that says so). Port 0 is the default 9200; any other port outside 1–65535 fails
+  timeout, HTTP error or certificate), settled by the first answered request. **The fallback never carries a secret
+  off loopback** (PR #205 review): anyone on the path can make a handshake fail, and Basic puts the password itself
+  on the wire (unlike Postgres' `prefer`, where SCRAM/md5 do not). With a password, an API key or an AWS profile and
+  a non-loopback host the fallback is refused before any http request (`SearchConnectionFactory.RefusedFallback`,
+  `SecretNoTlsSentence` / `AwsNoTlsSentence`); only `SearchAuthMethod.None` still falls back there. The sentence
+  says the handshake failed, never why. `Disable` stays a choice — DO NOT widen the fallback. OS trust store only.
+  **Redirects are never followed** (a 3xx is an error that says so). Port 0 is the default 9200; any other port outside 1–65535 fails
   the connect (`PortOutOfRangeSentence`), never replaced. A connect timeout (15 s, TCP + TLS) is the transport's
   sentence, never "canceled": `SearchTransportException` is terminal in `SearchErrors.Classify` / `ToQueryError`.
   Through an SSH tunnel the socket dials the loopback end but the request names the **real host** — certificate,
@@ -224,7 +229,8 @@ holds before selecting `*` or an options bag.
 - **The `bearing` command:** allow-lists Elasticsearch `SELECT SHOW DESCRIBE DESC FROM ROW TS`, OpenSearch `SELECT
   SHOW DESCRIBE SEARCH SOURCE INDEX`. Refused by name on top (`ExternalDeniedStatement`): ES|QL `COMPLETION`,
   `RERANK` (inference) and `INTO`; PPL `ml`, `kmeans`, `ad` and `rest` (also as a first word); any index name
-  starting with `.` (bare, quoted or backticked; a string only where it names an index: the source, or after a pipe
+  starting with `.` (bare, quoted or backticked — in ES|QL also `.7days`, which the lexer reads as a number and the
+  server as a name, `Measured_17`; a string only where it names an index: the source, or after a pipe
   the operand of ES|QL `LOOKUP JOIN`, PPL `lookup` / `join` — `SearchScan.NamesAJoinedIndex`; a string in `WHERE` /
   `EVAL` or an `ENRICH` policy is not checked). Accident prevention, not a boundary (§1.11b). A dialect's own refusal sentence (one ending in `.`) is returned as written by
   `ExternalSqlPolicy`, never wrapped in the credentials sentence. `explain` is refused.

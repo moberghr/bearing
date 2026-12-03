@@ -225,6 +225,11 @@ public class OpenSearchDialectTests
     [InlineData("source=logs | where msg = '.kibana' | head 5")]
     [InlineData("source=logs | eval x = '.kibana'")]
     [InlineData("source=logs | lookup idx id | where k = '.x'")]
+    // A dot before a digit is a number to OpenSearch too (measured on 3.10.0: `SELECT * FROM .7days` looks for an
+    // index named 0.7, and PPL does not parse `source=.7days`), so it is never taken for a dot-index name here.
+    [InlineData("SELECT * FROM .7days")]
+    [InlineData("SELECT a FROM logs WHERE b > .5")]
+    [InlineData("source=logs | where a > .5")]
     public void A_read_on_the_allow_list_runs(string sql) => Assert.Null(External(sql));
 
     [Theory]

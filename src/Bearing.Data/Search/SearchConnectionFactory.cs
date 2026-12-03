@@ -17,8 +17,10 @@ namespace Bearing.Data.Search;
 /// trusted chain and accepts a host-name mismatch alone; <see cref="TlsMode.VerifyFull"/> is the platform's own
 /// validation. <see cref="TlsMode.Prefer"/> is <c>https://</c> with Require's rule, falling back to
 /// <c>http://</c> only when the TLS handshake itself fails — not on a refused connection, a timeout, an HTTP
-/// error or a certificate — decided by the first request that gets an answer and kept for this factory. The OS
-/// trust store is the only trust source; no client certificate is offered.
+/// error or a certificate — decided by the first request that gets an answer and kept for this factory. The
+/// fallback never carries a secret off this machine: with a password, an API key or an AWS profile and a host
+/// that is not loopback it is refused instead (<see cref="RefusedFallback"/>), because anyone on the network
+/// path can make a handshake fail. The OS trust store is the only trust source; no client certificate is offered.
 /// </para>
 /// <para>
 /// <b>Sign-in is decided by the settings, never by whether a secret is present</b> (the dialog's Test hands over
@@ -97,8 +99,12 @@ public sealed class SearchConnectionFactory : IDbConnectionFactory
     private readonly TunnelEndpoint? _tunnel;
     private readonly ISearchApi? _injected;
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    /// <summary>Held to keep a client (<see cref="Keep"/>) and to dispose: whichever comes second sees the
+    /// other, so a client built by a first request that outlives the factory is disposed, never kept.</summary>
+    private readonly object _keeping = new();
     private volatile ISearchApi? _api;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     /// <summary>A factory over the real transport. Never throws for a setting: see the class remarks.</summary>
     /// <param name="secret">The password or API key; null or blank for none. Ignored for an AWS profile.</param>
@@ -248,10 +254,21 @@ public sealed class SearchConnectionFactory : IDbConnectionFactory
         }
     }
 
+    /// <summary>
+    /// Disposes the client. It does not wait for a first request in flight (<see cref="_gate"/> is not taken: that
+    /// request may be a long statement) — the client such a request built is disposed by <see cref="Keep"/> when
+    /// the request comes back, and the request then fails as one to a disposed factory.
+    /// </summary>
     public ValueTask DisposeAsync()
     {
-        _disposed = true;
-        _api?.Dispose();
+        ISearchApi? api;
+        lock (_keeping)
+        {
+            _disposed = true;
+            api = _api;
+        }
+
+        api?.Dispose();
         _injected?.Dispose();
         return ValueTask.CompletedTask;
     }
@@ -482,54 +499,92 @@ public sealed class SearchConnectionFactory : IDbConnectionFactory
 
     // ---- Sending -----------------------------------------------------------------------------------------
 
-    /// <summary>The first request: build the client for the settled scheme and send — or, under Prefer, try
-    /// <c>https://</c> and fall back to <c>http://</c> only after a failed TLS handshake.</summary>
+    /// <summary>
+    /// The first request: build the client for the settled scheme and send — or, under Prefer, try
+    /// <c>https://</c> and fall back to <c>http://</c> only after a failed TLS handshake, and only when that puts
+    /// no secret on the wire (<see cref="RefusedFallback"/>).
+    /// </summary>
     private async Task<SearchResponse> FirstSendAsync(
         HttpMethod method, string pathAndQuery, byte[]? jsonBody, long maxResponseBytes, CancellationToken ct)
     {
         var settings = _settings!;
         if (settings.Mode != TlsMode.Prefer)
         {
-            _api = Build(settings, settings.Mode == TlsMode.Disable ? Uri.UriSchemeHttp : Uri.UriSchemeHttps);
-            return await TransportAsync(_api, method, pathAndQuery, jsonBody, maxResponseBytes, ct).ConfigureAwait(false);
+            var only = Build(settings, settings.Mode == TlsMode.Disable ? Uri.UriSchemeHttp : Uri.UriSchemeHttps);
+            Keep(only);
+            return await TransportAsync(only, method, pathAndQuery, jsonBody, maxResponseBytes, ct).ConfigureAwait(false);
         }
 
-        var secure = Build(settings, Uri.UriSchemeHttps);
         try
         {
-            var answer = await TransportAsync(secure, method, pathAndQuery, jsonBody, maxResponseBytes, ct).ConfigureAwait(false);
-            _api = secure;
-            return answer;
+            return await TrySchemeAsync(Uri.UriSchemeHttps).ConfigureAwait(false);
         }
         catch (SearchTransportException e) when (e.Error == HttpRequestError.SecureConnectionError)
         {
             // The handshake failed before any HTTP was exchanged, so nothing was sent and resending is safe.
-            secure.Dispose();
-        }
-        catch
-        {
-            // A refused connection, a timeout, a cancel: no reason to fall back, and nothing decided.
-            secure.Dispose();
-            throw;
+            // Anything else — a refused connection, a timeout, a cancel — is no reason to fall back.
         }
 
-        if (settings.Method == SearchAuthMethod.AwsSigV4 && !settings.Loopback)
+        if (RefusedFallback(settings.Method, settings.Loopback) is { } refusal)
         {
-            throw new SearchConfigurationException(SearchErrors.AwsNoTlsSentence);
+            throw new SearchConfigurationException(refusal);
         }
 
-        var plain = Build(settings, Uri.UriSchemeHttp);
-        try
+        return await TrySchemeAsync(Uri.UriSchemeHttp).ConfigureAwait(false);
+
+        // One request through a client for the scheme: kept when it is answered, disposed when it is not.
+        async Task<SearchResponse> TrySchemeAsync(string scheme)
         {
-            var answer = await TransportAsync(plain, method, pathAndQuery, jsonBody, maxResponseBytes, ct).ConfigureAwait(false);
-            _api = plain;
+            var api = Build(settings, scheme);
+            SearchResponse answer;
+            try
+            {
+                answer = await TransportAsync(api, method, pathAndQuery, jsonBody, maxResponseBytes, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                api.Dispose();
+                throw;
+            }
+
+            Keep(api);
             return answer;
         }
-        catch
+    }
+
+    /// <summary>
+    /// Why a Prefer connection whose TLS handshake failed may not go on over plain HTTP, or null when it may. Pure.
+    /// A failed handshake is something anyone on the network path can cause, so falling back must never be what
+    /// puts a secret on the wire: with a password or an API key the request would carry it in clear text (HTTP
+    /// Basic is the password itself, unlike a challenge-response sign-in), and a signed request exposes its
+    /// signature and everything it reads. Refused unless the host is this machine; a connection that sends no
+    /// sign-in at all (<see cref="SearchAuthMethod.None"/>) falls back as before. Plain HTTP someone chose —
+    /// <see cref="TlsMode.Disable"/> — is not a fallback and is not judged here.
+    /// </summary>
+    internal static string? RefusedFallback(SearchAuthMethod method, bool loopback) => method switch
+    {
+        _ when loopback => null,
+        SearchAuthMethod.None => null,
+        SearchAuthMethod.AwsSigV4 => SearchErrors.AwsNoTlsSentence,
+        _ => SearchErrors.SecretNoTlsSentence,
+    };
+
+    /// <summary>Keep <paramref name="api"/> as this factory's client — unless the factory was disposed while the
+    /// first request was building or trying it: then it is disposed here, and the request fails as one to a
+    /// disposed factory instead of leaving a client nobody will dispose.</summary>
+    private void Keep(ISearchApi api)
+    {
+        lock (_keeping)
         {
-            plain.Dispose();
-            throw;
+            if (!_disposed)
+            {
+                _api = api;
+                return;
+            }
         }
+
+        api.Dispose();
+        throw new ObjectDisposedException(GetType().FullName);
     }
 
     /// <summary>One call through <paramref name="api"/>, with a transport failure turned into a scrubbed

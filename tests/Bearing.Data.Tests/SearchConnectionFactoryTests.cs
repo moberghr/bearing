@@ -127,6 +127,100 @@ public class SearchConnectionFactoryTests
         Assert.Equal("http", factory.BaseUri!.Scheme);
     }
 
+    /// <summary>
+    /// PR #205 review: a failed TLS handshake is something anyone on the network path can cause, so under Prefer it
+    /// must never be what puts a password or an API key on the wire. The host is not this machine (the socket is
+    /// dialled to the loopback server through the tunnel seam, as a real tunnel would); the plain server fails the
+    /// handshake; the fallback is refused and <b>no request arrives</b> — before the fix the Basic header or the
+    /// key arrived in clear text.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "elastic", "hunter22-secret")]
+    [InlineData(SearchConnectionFactory.AuthenticationApiKey, "", "VnVhQ2ZHY0JDZGJrUW0tZTVhT3g6dWkybHAyYXhUTm1zeWFrdzl0dk5udw==")]
+    public async Task Prefer_with_a_secret_off_loopback_refuses_the_plain_http_fallback_and_sends_nothing(
+        string? authentication, string user, string secret)
+    {
+        await using var server = LoopbackServer.Plain(_ => new Canned(200, Ok));
+        await using var factory = new SearchConnectionFactory(
+            SearchEngine.Elasticsearch,
+            Info(9200, TlsMode.Prefer, host: "search.example.test", user: user, authentication: authentication),
+            secret,
+            new TunnelEndpoint("127.0.0.1", server.Port));
+
+        var refused = await Assert.ThrowsAsync<SearchConfigurationException>(() => factory.TestConnectionAsync(CancellationToken.None));
+
+        Assert.Equal(SearchErrors.SecretNoTlsSentence, refused.Message);
+        Assert.DoesNotContain(secret, refused.Message);
+        Assert.Equal(1, server.TlsHellos);
+        Assert.Empty(server.Requests);
+        Assert.Null(factory.BaseUri);
+    }
+
+    /// <summary>The two cases the refusal leaves alone: a connection that sends no sign-in has no secret to lose,
+    /// and a loopback host's traffic crosses no network. Both still fall back, as before.</summary>
+    [Theory]
+    [InlineData("search.example.test", "", null)]
+    [InlineData("127.0.0.1", "elastic", "hunter22-secret")]
+    public async Task Prefer_still_falls_back_with_no_sign_in_or_on_loopback(string host, string user, string? secret)
+    {
+        await using var server = LoopbackServer.Plain(_ => new Canned(200, Ok));
+        await using var factory = new SearchConnectionFactory(
+            SearchEngine.Elasticsearch,
+            Info(server.Port, TlsMode.Prefer, host: host, user: user),
+            secret,
+            new TunnelEndpoint("127.0.0.1", server.Port));
+
+        Assert.True(await factory.TestConnectionAsync(CancellationToken.None));
+
+        Assert.Equal(1, server.TlsHellos);
+        var request = Assert.Single(server.Requests);
+        Assert.False(request.OverTls);
+        Assert.Equal(secret is null, request.Header("Authorization") is null);
+        Assert.Equal("http", factory.BaseUri!.Scheme);
+    }
+
+    [Theory]
+    [InlineData(nameof(SearchAuthMethod.None),     false, null)]
+    [InlineData(nameof(SearchAuthMethod.Basic),    false, SearchErrors.SecretNoTlsSentence)]
+    [InlineData(nameof(SearchAuthMethod.ApiKey),   false, SearchErrors.SecretNoTlsSentence)]
+    [InlineData(nameof(SearchAuthMethod.AwsSigV4), false, SearchErrors.AwsNoTlsSentence)]
+    [InlineData(nameof(SearchAuthMethod.None),     true,  null)]
+    [InlineData(nameof(SearchAuthMethod.Basic),    true,  null)]
+    [InlineData(nameof(SearchAuthMethod.ApiKey),   true,  null)]
+    [InlineData(nameof(SearchAuthMethod.AwsSigV4), true,  null)]
+    public void The_fallback_is_refused_for_every_sign_in_that_sends_a_secret_unless_the_host_is_loopback(
+        string method, bool loopback, string? refusal)
+        => Assert.Equal(refusal, SearchConnectionFactory.RefusedFallback(Enum.Parse<SearchAuthMethod>(method), loopback));
+
+    /// <summary>
+    /// PR #205 review: <c>DisposeAsync</c> does not wait for a first request in flight, so that request can come
+    /// back to a disposed factory. The client it built must then be disposed, not kept — before the fix it was
+    /// assigned after disposal and nobody disposed it. Here the server holds the first answer back until the
+    /// factory is gone: the request fails as one to a disposed factory and no client was kept.
+    /// </summary>
+    [Fact]
+    public async Task A_client_built_by_a_first_request_that_outlives_the_factory_is_not_kept()
+    {
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        await using var server = LoopbackServer.Tls(_ =>
+        {
+            arrived.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(8));
+            return new Canned(200, Ok);
+        });
+        var factory = new SearchConnectionFactory(SearchEngine.Elasticsearch, Info(server.Port, TlsMode.Prefer), null);
+
+        var first = factory.TestConnectionAsync(CancellationToken.None);
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        await factory.DisposeAsync();
+        release.Set();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => first);
+        Assert.Null(factory.BaseUri);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => factory.TestConnectionAsync(CancellationToken.None));
+    }
+
     [Fact]
     public async Task Prefer_against_a_closed_port_fails_without_falling_back()
     {

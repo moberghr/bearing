@@ -195,6 +195,13 @@ public class ElasticsearchDialectTests
     [InlineData("FROM logs | EVAL x = \".kibana\"")]
     [InlineData("FROM logs | ENRICH \".policy\" ON id")]
     [InlineData("FROM logs | LOOKUP JOIN lookup_idx ON id | WHERE k == \".x\"")]
+    // A dot before a digit that is a number, not a name: outside the source segment, in a ROW, and in SQL
+    // (Elasticsearch SQL does not parse `FROM .7days` — measured — so nothing there is an index).
+    [InlineData("FROM logs | EVAL x = .5 | LIMIT 1")]
+    [InlineData("FROM logs | WHERE a > .5days")]
+    [InlineData("FROM logs | LOOKUP JOIN lookup_idx ON id | WHERE k > .7")]
+    [InlineData("ROW a = .7")]
+    [InlineData("SELECT a FROM logs WHERE b > .5")]
     public void A_read_on_the_allow_list_runs(string sql) => Assert.Null(External(sql));
 
     [Theory]
@@ -226,6 +233,15 @@ public class ElasticsearchDialectTests
     [InlineData("FROM logs | LOOKUP JOIN \".kibana\" ON id", "'.kibana'", "hidden or system index")]
     [InlineData("FROM logs | lookup join \".security-7\" ON id | LIMIT 5", "'.security-7'", "hidden or system index")]
     [InlineData("FROM logs | LOOKUP JOIN \"remote:.kibana\" ON id", "'.kibana'", "hidden or system index")]
+    // PR #205 review: a dot before a digit lexes as a number, and ES|QL reads it as an index name (measured on
+    // 9.5.6: `FROM .7days` and `FROM .7` are answered "Unknown index", `LOOKUP JOIN .7days` parses).
+    [InlineData("FROM .7days | LIMIT 1", "'.7days'", "hidden or system index")]
+    [InlineData("from .7days", "'.7days'", "hidden or system index")]
+    [InlineData("FROM .7 | LIMIT 1", "'.7'", "hidden or system index")]
+    [InlineData("FROM logs,.7days | LIMIT 1", "'.7days'", "hidden or system index")]
+    [InlineData("FROM remote:.7days", "'.7days'", "hidden or system index")]
+    [InlineData("TS .7days | LIMIT 1", "'.7days'", "hidden or system index")]
+    [InlineData("FROM logs | LOOKUP JOIN .7days ON id", "'.7days'", "hidden or system index")]
     public void Inference_commands_and_dot_indices_are_refused_by_name(string sql, string named, string why)
     {
         var refusal = External(sql);

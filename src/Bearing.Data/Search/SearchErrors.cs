@@ -193,6 +193,15 @@ internal static class SearchErrors
         "The server did not answer TLS, and a connection that signs its requests with an AWS profile is never "
         + "sent over plain HTTP to a host that is not this machine. Check the host and the port.";
 
+    /// <summary>The TLS-preferring connection's handshake failed, and its requests carry a password or an API
+    /// key — the fallback to plain HTTP is refused off loopback. It says the handshake failed, not why: a server
+    /// that speaks no TLS and someone on the path breaking the handshake look the same from here. Disable is
+    /// named because plain HTTP stays available as a choice; only the silent fallback is gone.</summary>
+    internal const string SecretNoTlsSentence =
+        "The TLS handshake with the server failed, and with TLS mode Prefer Bearing does not fall back to plain "
+        + "HTTP when that would send a password or an API key unencrypted to a host that is not this machine. "
+        + "Check the host and the port. If the server really is plain HTTP, set the TLS mode to Disable.";
+
     /// <summary>
     /// An AWS-profile connection with no region: the AWS region field is blank and the host is not an AWS
     /// endpoint name a region can be read from (a custom endpoint, an IP address). Said at connect, before any

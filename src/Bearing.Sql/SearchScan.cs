@@ -419,7 +419,9 @@ public static class SearchScan
 
     /// <summary>
     /// The first index name in <paramref name="statement"/> that begins with <c>.</c>, or null: a bare name
-    /// (<c>.kibana</c>, <c>.*</c>), a quoted or backticked name whose text — or one of its comma-separated,
+    /// (<c>.kibana</c>, <c>.*</c>; in ES|QL also one whose dot is followed by a digit — <c>.7days</c>, which the
+    /// lexer reads as a number — where it names the source or follows a join word), a quoted or backticked name
+    /// whose text — or one of its comma-separated,
     /// <c>cluster:</c>-qualified parts — starts with a dot, and in a piped statement a string that does in an index
     /// position: naming its source in the source segment, or the index operand of a <c>LOOKUP JOIN</c> /
     /// <c>lookup</c> / <c>join</c> after a pipe (<see cref="NamesAJoinedIndex"/>). A dot that ends a path
@@ -465,6 +467,18 @@ public static class SearchScan
                 }
             }
 
+            // ES|QL reads a dot followed by a digit in an index position as a name, where this lexer reads a
+            // number (and a word, when letters follow): measured on 9.5.6, `FROM .7days`, `FROM logs,.7days` and
+            // `FROM .7` are each answered "Unknown index […]", and `LOOKUP JOIN .7days` parses. Only there: the
+            // other three languages read the same text as a number or refuse it (Elasticsearch SQL and PPL do
+            // not parse it; OpenSearch SQL looks for an index named 0.7).
+            if (token.Kind == SearchTokenKind.Number && token.Text[0] == '.'
+                && engine == SearchEngine.Elasticsearch && statement.Language == SearchLanguage.Piped
+                && ((i < sourceSegmentEnd && NamesTheSource(engine, statement, code, i)) || FollowsAJoinWord(code, i)))
+            {
+                return next is { Kind: SearchTokenKind.Word } && next.Start == token.End ? token.Text + next.Text : token.Text;
+            }
+
             if (token.Kind == SearchTokenKind.QuotedName && !(adjacentToPrevious && previous!.Text == ".")
                 && DottedPart(Unquoted(token)) is { } quoted)
             {
@@ -495,7 +509,7 @@ public static class SearchScan
     /// </summary>
     private static bool NamesAJoinedIndex(List<SearchToken> code, int index)
     {
-        if (index > 0 && code[index - 1].Kind == SearchTokenKind.Word && JoinWords.Contains(code[index - 1].Text))
+        if (FollowsAJoinWord(code, index))
         {
             return true;
         }
@@ -531,6 +545,11 @@ public static class SearchScan
 
         return words.Any(w => w.Kind == SearchTokenKind.Word && string.Equals(w.Text, "JOIN", StringComparison.OrdinalIgnoreCase));
     }
+
+    /// <summary>Whether the token at <paramref name="index"/> directly follows a <c>JOIN</c> or <c>LOOKUP</c>
+    /// word.</summary>
+    private static bool FollowsAJoinWord(List<SearchToken> code, int index)
+        => index > 0 && code[index - 1].Kind == SearchTokenKind.Word && JoinWords.Contains(code[index - 1].Text);
 
     // ---- The scan ----
 

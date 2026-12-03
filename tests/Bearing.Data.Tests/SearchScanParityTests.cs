@@ -124,6 +124,46 @@ public class SearchScanParityTests
         "explain select 1\n\nexplain source=a", "makeresults count=1\n\nmultisearch [source=a]",
         "select (\n\nselect 1\n\n)", "FROM a | WHERE b IN (1,\n\n2)\n\nFROM c", "Ünïcode | bar", "@var | x",
         "select 'ü;ß' from tâble; FROM `ö;` | LIMIT 1",
+
+        // PR #205 review — blank-line boundaries: every opener word of either engine after a blank line, in each
+        // language that can precede it. (Both lists run on both engines: a word that opens a statement on one is
+        // an ordinary word on the other, and the two scanners must agree on that too.)
+        "FROM a | LIMIT 1\n\nSELECT 1", "FROM a | LIMIT 1\n\nSHOW TABLES", "FROM a | LIMIT 1\n\nDESCRIBE b",
+        "FROM a | LIMIT 1\n\nEXPLAIN SELECT 1", "FROM a | LIMIT 1\n\nSYS TABLES", "FROM a | LIMIT 1\n\nDEBUG SELECT 1",
+        "FROM a | LIMIT 1\n\nPROMQL up", "select 1\n\nshow tables", "select 1\n\ndescribe b", "select 1\n\nsys tables",
+        "select 1\n\ndelete from t", "select 1\n\nsearch source=a", "select 1\n\nsource=a | head 1",
+        "select 1\n\nmultisearch [search source=a]", "select 1\n\nmakeresults count=1", "select 1\n\ngraphlookup x",
+        "source=a | head 1\n\nselect 1", "source=a | head 1\n\nshow tables", "source=a | head 1\n\ndescribe b",
+        "source=a | head 1\n\nexplain source=b", "source=a | head 1\n\ndelete from t", "source=a | head 1\n\nsearch source=b",
+        "source=a | head 1\n\nmultisearch [source=b]", "source=a | head 1\n\nmakeresults count=1",
+        "source=a | head 1\n\ngraphlookup x", "show tables\n\nshow tables", "delete from t\n\ndelete from u",
+        // A word that is not an opener does not end a statement, however many blank lines precede it.
+        "select 1\n\nfrom t\n\nwhere a = 1", "FROM a\n\nROW b = 1", "FROM a\n\nFROM b", "FROM a\n\nTS b",
+        "source=a\n\nindex=b", "select 1\n\n\n\nselect 2", "select 1\n\n-- note\n\nselect 2", "select 1\n \n\t\nselect 2",
+        "select 1\n-- no blank line\nselect 2", "select 1\nselect 2",
+        // Every continuation token before the blank line — and each one's near miss.
+        "select a,\n\nselect b", "select (\n\nselect 1)", "select a from t union\n\nselect b from u",
+        "select a from t UNION ALL\n\nselect b from u", "select a from t intersect\n\nselect b from u",
+        "select a from t except\n\nselect b from u", "select a from t EXCEPT\n\nSELECT b FROM u",
+        "select a from t minus\n\nselect b from u", "select a from t MINUS\n\nSELECT b FROM u",
+        "FROM a |\n\nSHOW INFO", "source=a |\n\nsource=b", "source=a |\n\ndescribe b",
+        "select a from t union -- note\n\nselect b from u", "select a from t union /* note */\n\nselect b from u",
+        "select a from unions\n\nselect b from u", "select a from t where b = 'union'\n\nselect b from u",
+        "select a from t where b in (1)\n\nselect b from u", "FROM a | WHERE b IN (1,\n\nSELECT)\n\nSELECT 2",
+        "select a ||\n\nselect b", "select a from `union`\n\nselect b from u",
+        "select a from t where b = \"minus\"\n\nselect b from u",
+
+        // PR #205 review — the language fallback (a first word neither language claims), with and without a
+        // top-level pipe, and across a blank line and a `;`.
+        "foo | bar\n\nselect 1", "foo bar\n\nselect 1", "foo | bar\n\nsource=a", "foo bar\n\nsource=a | head 1",
+        "foo | bar\n\nFROM a | LIMIT 1", "foo bar\n\nFROM a", "foo | bar; foo bar; baz | qux", "foo bar; foo | bar",
+        "foo\n\n| bar", "foo |\n\nbar", "foo\n\nbar | baz", "foo (a | b) | c", "foo (a | b)\n\nselect 1",
+        "foo [a | b]", "foo 'a' | bar", "foo \"a\" | bar", "foo `a` | bar", "foo 'it\\'s | x' | bar",
+        "foo \"\"\"a | b\"\"\" c", "foo \"\"\"a | b\"\"\" | c", "foo /* a /* b */ | c */ d", "foo // | \n bar",
+        "foo # | \n bar", "foo -- | \n bar", "foo --| \n bar", "foo ||| bar", "foo || bar | baz", "foo | | bar",
+        "1 | 2", "1 2", ".5 | x", "'a' | b", "\"a\" | b", "`a` | b", "(a | b)", "(a) | b", "[a] | b",
+        "update t set a = 1", "insert into t values (1) | x", "with x as (select 1) select * from x",
+        "values (1)\n\nselect 1", "@x | y\n\nselect 1", "ünï | bar\n\nsource=a",
     ];
 
     public static TheoryData<SqlEngine, string> Cases()

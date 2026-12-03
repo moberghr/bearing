@@ -3,8 +3,10 @@ using System.Text.RegularExpressions;
 using Bearing.Core.Data;
 using Bearing.Core.Schema;
 using Bearing.Data.Search;
+using Bearing.Results;
 using Bearing.Testing;
 using Xunit;
+using SqlLiteralStyle = Bearing.Sql.SqlLiteralStyle;
 
 namespace Bearing.Data.Tests;
 
@@ -934,6 +936,103 @@ public class SearchLiveTests
         var normal = Assert.Single(await RunAsync(SearchTestServer.Info(Es), $"FROM {good} | KEEP n | LIMIT 5"));
         Assert.True(normal.Success, normal.Error?.Message);
         Assert.Null(normal.Notice);
+    }
+
+    /// <summary>Text values a literal writer can get wrong: a quote, a backslash in the middle and at the end, a
+    /// backslash before a quote, two backslashes, and a backslash before a letter an escape-reading server could
+    /// turn into a control character.</summary>
+    private static readonly string[] LiteralValues = ["it's", "a\\b", "a\\", "\\'", "it\\'s", "a\\\\b", "a\\nb", "tab\\t"];
+
+    /// <summary>
+    /// Measurement 16 (PR #205 review). <c>ProviderTraits</c> writes a value as a literal with Postgres' rules on
+    /// Elasticsearch (<c>''</c>, a backslash as it is) and MySQL's on OpenSearch (<c>''</c>, a backslash doubled) —
+    /// the pairing <c>ProviderTraitsTests</c> pins. That followed Bearing's own reading of the two languages
+    /// (<c>SearchScan</c>); here the servers are asked. Every value, written the engine's way, reads back as
+    /// itself — selected as a literal, and compared with an indexed keyword in a <c>WHERE</c> (the predicate the
+    /// server turns into a query on the index). And each engine needs its own style: Elasticsearch keeps both
+    /// backslashes of a doubled one, and OpenSearch reads <c>\'</c> as a quote, so a value ending in a backslash
+    /// written without doubling is a statement that does not parse.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(Es)]
+    [InlineData(Os)]
+    public async Task Measured_16_a_text_value_written_as_the_engines_literal_reads_back_as_itself(string id)
+    {
+        await SearchTestServer.RequireAsync(id);
+        var style = id == Es ? SqlLiteralStyle.Postgres : SqlLiteralStyle.MySql;
+        await using var fx = SearchTestServer.Fixtures(id);
+        var index = await fx.CreateIndexAsync("literals", """{"k":{"type":"keyword"}}""");
+        await fx.BulkAsync(index, LiteralValues.Select(v => JsonSerializer.Serialize(new { k = v })));
+
+        foreach (var value in LiteralValues)
+        {
+            var literal = SqlValue.Literal(style, value);
+
+            var selected = Assert.Single(await RunAsync(SearchTestServer.Info(id), $"SELECT {literal} AS v"));
+            Assert.True(selected.Success, $"{literal}: {selected.Error?.Message}");
+            Assert.Equal(value, Assert.Single(selected.Rows)[0]);
+
+            var matched = Assert.Single(await RunAsync(SearchTestServer.Info(id), $"SELECT k FROM {index} WHERE k = {literal}"));
+            Assert.True(matched.Success, $"{literal}: {matched.Error?.Message}");
+            Assert.Equal(value, Assert.Single(matched.Rows)[0]);
+        }
+
+        // The other engine's style would not do here.
+        if (id == Es)
+        {
+            var doubled = Assert.Single(await RunAsync(SearchTestServer.Info(Es), "SELECT 'a\\\\b' AS v"));
+            Assert.True(doubled.Success, doubled.Error?.Message);
+            Assert.Equal("a\\\\b", Assert.Single(doubled.Rows)[0]);
+        }
+        else
+        {
+            var undoubled = await fx.SendAsync(HttpMethod.Post, "/_plugins/_sql",
+                JsonSerializer.Serialize(new { query = "SELECT 'a\\' AS v" }));
+            Assert.Equal(400, undoubled.StatusCode);
+        }
+    }
+
+    /// <summary>
+    /// Measurement 17 (PR #205 review). A dot followed by a digit where an index is named: ES|QL reads a name
+    /// (<c>Unknown index [.7days]</c>) — in the source, after a comma, and it parses after <c>LOOKUP JOIN</c> (the
+    /// complaint is about the source) — so <c>SearchScan.DotIndexName</c> has to see one there although the lexer
+    /// reads a number. The other three languages do not read a dot-index name: Elasticsearch SQL and PPL do not
+    /// parse the text, and OpenSearch SQL reads the number 0.7 and looks for an index of that name.
+    /// </summary>
+    [SkippableFact]
+    public async Task Measured_17_esql_reads_a_dot_before_a_digit_as_an_index_name_and_the_other_languages_do_not()
+    {
+        await SearchTestServer.RequireAsync(Es);
+        await SearchTestServer.RequireAsync(Os);
+        await using var es = SearchTestServer.Fixtures(Es);
+        await using var os = SearchTestServer.Fixtures(Os);
+        var missing = SearchTestServer.UniqueName("missing");
+
+        foreach (var (query, named) in new[]
+                 {
+                     ("FROM .7days | LIMIT 1", "Unknown index [.7days]"),
+                     ("FROM .7 | LIMIT 1", "Unknown index [.7]"),
+                     ($"FROM {missing},.7days | LIMIT 1", $"Unknown index [{missing},.7days]"),
+                     ($"FROM {missing} | LOOKUP JOIN .7days ON id", $"Unknown index [{missing}]"),
+                 })
+        {
+            var esql = await es.SendAsync(HttpMethod.Post, "/_query", JsonSerializer.Serialize(new { query }));
+            Assert.Equal(400, esql.StatusCode);
+            Assert.Equal("verification_exception", ErrorField(esql, "type"));
+            Assert.Equal(named, ErrorField(esql, "reason"));
+        }
+
+        var esSql = await es.SendAsync(HttpMethod.Post, "/_sql", """{"query":"SELECT * FROM .7days"}""");
+        Assert.Equal(400, esSql.StatusCode);
+        Assert.Equal("parsing_exception", ErrorField(esSql, "type"));
+
+        var osSql = await os.SendAsync(HttpMethod.Post, "/_plugins/_sql", """{"query":"SELECT * FROM .7days"}""");
+        Assert.Equal(404, osSql.StatusCode);
+        Assert.Contains("no such index [0.7]", ErrorField(osSql, "reason"));
+
+        var ppl = await os.SendAsync(HttpMethod.Post, "/_plugins/_ppl", """{"query":"source=.7days | head 1"}""");
+        Assert.Equal(400, ppl.StatusCode);
+        Assert.Equal("SyntaxCheckException", ErrorField(ppl, "type"));
     }
 
     // ---- helpers ---------------------------------------------------------------------------------------
