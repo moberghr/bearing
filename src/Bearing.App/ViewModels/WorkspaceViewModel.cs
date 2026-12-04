@@ -224,6 +224,14 @@ public sealed partial class WorkspaceViewModel : ObservableObject
     /// </summary>
     private void Remove(EditorTabViewModel tab)
     {
+        TakeOffStrip(tab);
+        // The tab is ending (closed, or its script deleted): the server paging tokens of results only it held
+        // are released now rather than left open until they expire.
+        _ctx.Continuations.Sweep();
+    }
+
+    private void TakeOffStrip(EditorTabViewModel tab)
+    {
         var index = Tabs.IndexOf(tab);
         if (index < 0) return;
 
@@ -236,15 +244,23 @@ public sealed partial class WorkspaceViewModel : ObservableObject
             SelectedTab = Tabs[Math.Max(0, index - 1)];
     }
 
-    /// <summary>Take a tab off this project's strip without closing it — nothing is asked, flushed or rolled
-    /// back, because the tab is not ending: it is on its way to another project (<see cref="Adopt"/>).</summary>
-    public void Detach(EditorTabViewModel tab) => Remove(tab);
+    /// <summary>Take a tab off this project's strip without closing it — nothing is asked, flushed, rolled
+    /// back or released, because the tab is not ending: it is on its way to another project (<see cref="Adopt"/>).
+    /// Until then it is in no tab list, so it is marked in transit: a sweep in between (another tab's run settling, a
+    /// tab closed) still counts it as holding its results and leaves their server cursors open. The transit lasts
+    /// until <see cref="Adopt"/>, or until the mover ends it for a tab it drops (<c>WorkspaceContext.EndTransit</c>).</summary>
+    public void Detach(EditorTabViewModel tab)
+    {
+        TakeOffStrip(tab);
+        _ctx.BeginTransit(tab);
+    }
 
     /// <summary>Put an existing tab on the active project's strip and select it — the other half of
-    /// <see cref="Detach"/>. The caller has already re-pointed its project and connection.</summary>
+    /// <see cref="Detach"/>, which ends its transit. The caller has already re-pointed its project and connection.</summary>
     public void Adopt(EditorTabViewModel tab)
     {
         if (!Tabs.Contains(tab)) Tabs.Add(tab);
+        _ctx.EndTransit(tab);
         SelectedTab = tab;
     }
 

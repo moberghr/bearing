@@ -458,10 +458,26 @@ public sealed partial class ShellViewModel : ObservableObject
         CanStore: _secretStore?.CanStore == true,
         Reason: _secretStore?.UnavailableReason);
 
+    /// <summary>Release the server paging tokens of results no tab holds any more — for a view that has just
+    /// dropped some (Back), so the logic stays in <see cref="ContinuationReleases"/> rather than in the view.</summary>
+    public void ReleaseUnheldContinuations() => _ctx.Continuations.Sweep();
+
     /// <summary>Dispose all live connections (query sessions + schema-browser pools); safe to call fire-and-forget from the close path.</summary>
     public async ValueTask DisposeSessionsAsync()
     {
         _ctx.FileSync?.Dispose();   // the window is going: nothing left to reload into or ask about
+        // Close the server cursors results still hold: started first, because a close needs its session live, and
+        // not waited for. Disposing every engine's sessions, tunnels and the schema browser below is the cleanup
+        // quit must do, and it starts in this same call; a close still in flight is cut off by it and its cursor
+        // expires on the server. Best-effort, so nothing it throws may stand in front of the disposal.
+        try
+        {
+            _ctx.Continuations.StartReleasingAll();
+        }
+        catch (Exception)
+        {
+            // Nothing to report to and nothing to retry at quit: the cursors expire on the server.
+        }
         await _sessions.DisposeAsync();
         await _schemaBrowser.DisposeAsync();
     }

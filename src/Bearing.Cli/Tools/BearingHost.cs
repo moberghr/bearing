@@ -109,51 +109,82 @@ public sealed class BearingHost(
         //
         // An engine whose reads continue from a server token (DynamoDB) streams the same way, page by page
         // through ExecuteContinuationAsync rather than StreamRowsAsync — see ContinuedRowsAsync.
-        if (format == ExportFormat.Csv && traits.Dialect.SplitStatements(sql).Count == 1)
-        {
-            var executor = lease.Session.Executor;
-            var first = new FirstPage();
-            var batches = ContinuesByToken(traits)
-                ? ContinuedRowsAsync(executor, sql, Rows(request), first, ct)
-                : executor.StreamRowsAsync(sql, new QueryOptions { MaxRows = Rows(request) }, ct);
+        var executor = lease.Session.Executor;
 
-            return await StreamCsvAsync(info, sql, request.OutPath!, batches, first, ct).ConfigureAwait(false);
-        }
-
-        IReadOnlyList<QueryResult> results;
-        var wall = Stopwatch.StartNew();
+        // Every continuation the command ends up holding and will not read on — gathered by the paths below, which
+        // hand them out rather than release them, and released here last (ReleaseAsync): on every exit, after the
+        // clock has stopped and the log entry (where the path writes one) is written, so the logged duration is the
+        // statement's and never the close's, and a streamed file is in place first; and before the lease goes, so
+        // the close still has its session.
+        var unread = new List<string>();
         try
         {
-            results = Capped(await lease.Session.Executor
-                .ExecuteAsync(sql, new QueryOptions { MaxRows = Rows(request) }, ct)
-                .ConfigureAwait(false), Rows(request));
+            if (format == ExportFormat.Csv && traits.Dialect.SplitStatements(sql).Count == 1)
+            {
+                var first = new FirstPage();
+                try
+                {
+                    var batches = ContinuesByToken(traits)
+                        ? ContinuedRowsAsync(executor, sql, Rows(request), first, ct)
+                        : executor.StreamRowsAsync(sql, new QueryOptions { MaxRows = Rows(request) }, ct);
 
-            // A plain query answers with the first page and its Truncated flag, as on every engine. An export
-            // is the whole answer (unlimited unless capped, §1.11e), so a result that can be continued is
-            // followed to its end — or to --max-rows — before anything is written.
-            if (request.OutPath is not null)
-                results = await FollowContinuationsAsync(lease.Session.Executor, results, Rows(request), ct)
+                    return await StreamCsvAsync(info, sql, request.OutPath!, batches, first, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    // The stream has ended by now (the writer disposes it however it stops), and handed its token out.
+                    unread.AddRange(first.Unread);
+                }
+            }
+
+            IReadOnlyList<QueryResult> results;
+            var notices = new List<string>();
+            var wall = Stopwatch.StartNew();
+            try
+            {
+                var firstPages = await executor
+                    .ExecuteAsync(sql, new QueryOptions { MaxRows = Rows(request) }, ct)
                     .ConfigureAwait(false);
+                results = Capped(firstPages, Rows(request));
 
-            wall.Stop();
+                // What Capped dropped with the rows it trimmed is nobody's to continue any more.
+                unread.AddRange(Held(firstPages).Except(Held(results), StringComparer.Ordinal));
+
+                // A plain query answers with the first page and its Truncated flag, as on every engine. An export
+                // is the whole answer (unlimited unless capped, §1.11e), so a result that can be continued is
+                // followed to its end — or to --max-rows — before anything is written. A plain query reads no
+                // further, so what its first pages still hold is released with the rest.
+                if (request.OutPath is not null)
+                    results = await FollowContinuationsAsync(executor, results, Rows(request), notices, unread, ct)
+                        .ConfigureAwait(false);
+                else
+                    unread.AddRange(Held(results));
+
+                wall.Stop();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not CommandFailure)
+            {
+                throw new CommandFailure($"The query could not be run on '{info.Name}': {SafeErrorText.Of(ex)}");
+            }
+
+            Log(info, sql, results, wall.Elapsed);
+
+            if (results.FirstOrDefault(r => !r.Success)?.Error is { } error)
+                throw new CommandFailure($"{info.Name}: {error.Message}");
+
+            if (request.OutPath is { } path)
+                return Export(
+                    results, path, format!.Value, info.Name, ContinuesByToken(traits) ? EmptyRead(results) : null, notices);
+
+            // One shape whatever the SQL was. A single statement is the overwhelming case, but a result that
+            // is sometimes an object and sometimes a list is a shape a consumer has to branch on, and the
+            // branch it is least likely to have written is the rare one.
+            return new QueryResponse(results.Select(CellValue.SetOf).ToList());
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not CommandFailure)
+        finally
         {
-            throw new CommandFailure($"The query could not be run on '{info.Name}': {SafeErrorText.Of(ex)}");
+            await ReleaseAsync(executor, unread, ct).ConfigureAwait(false);
         }
-
-        Log(info, sql, results, wall.Elapsed);
-
-        if (results.FirstOrDefault(r => !r.Success)?.Error is { } error)
-            throw new CommandFailure($"{info.Name}: {error.Message}");
-
-        if (request.OutPath is { } path)
-            return Export(results, path, format!.Value, info.Name, ContinuesByToken(traits) ? EmptyRead(results) : null);
-
-        // One shape whatever the SQL was. A single statement is the overwhelming case, but a result that
-        // is sometimes an object and sometimes a list is a shape a consumer has to branch on, and the
-        // branch it is least likely to have written is the rare one.
-        return new QueryResponse(results.Select(CellValue.SetOf).ToList());
     }
 
     /// <summary>
@@ -393,8 +424,15 @@ public sealed class BearingHost(
     /// </summary>
     /// <param name="emptyRead">What a read that came back with no shape said for itself, on an engine whose reads
     /// can (<see cref="EmptyRead"/>) — carried into the refusal so it reads the same as the streamed path's.</param>
+    /// <param name="notices">The server's notices on every page of the grids written, in result order
+    /// (<see cref="FollowContinuationsAsync"/> gathers them), for <see cref="ExportResponse.Notices"/>.</param>
     private static ExportResponse Export(
-        IReadOnlyList<QueryResult> results, string path, ExportFormat format, string connection, string? emptyRead)
+        IReadOnlyList<QueryResult> results,
+        string path,
+        ExportFormat format,
+        string connection,
+        string? emptyRead,
+        IReadOnlyList<string> notices)
     {
         var grids = results.Where(r => r.Columns.Count > 0).ToList();
         if (grids.Count == 0)
@@ -428,7 +466,24 @@ public sealed class BearingHost(
             Path.GetFullPath(path), ExportFormats.Name(format), grids.Count, grids.Sum(g => (long)g.Rows.Count))
         {
             Truncated = grids.Any(g => g.Truncated),
+            Notices = DistinctNotices(notices),
         };
+    }
+
+    /// <summary><paramref name="notices"/> without repeats, in the order they arrived — or null when there are
+    /// none, so <see cref="ExportResponse.Notices"/> is absent rather than an empty list and an export from an engine
+    /// that never sends one serialises exactly as before.</summary>
+    private static IReadOnlyList<string>? DistinctNotices(IEnumerable<string> notices)
+    {
+        var distinct = notices.Distinct(StringComparer.Ordinal).ToList();
+
+        return distinct.Count == 0 ? null : distinct;
+    }
+
+    /// <summary>Adds <paramref name="page"/>'s server notice (<see cref="CellValue.NoticeOf"/>), when it has one.</summary>
+    private static void Note(ICollection<string> notices, QueryResult page)
+    {
+        if (CellValue.NoticeOf(page) is { } notice) notices.Add(notice);
     }
 
     /// <summary>
@@ -495,6 +550,7 @@ public sealed class BearingHost(
             Path.GetFullPath(path), ExportFormats.Name(ExportFormat.Csv), Results: 1, written.Rows)
         {
             Truncated = written.Truncated,
+            Notices = DistinctNotices(first.Notices),
         };
     }
 
@@ -518,7 +574,7 @@ public sealed class BearingHost(
     /// <paramref name="maxRows"/> and says it was truncated. Only an engine whose page can overshoot its cap
     /// (DynamoDB on a filtered read, see <see cref="IQueryExecutor.ExecuteContinuationAsync"/>) ever has more; for
     /// the rest this changes nothing. Its continuation is dropped with the rows: what follows the token is no longer
-    /// what follows the rows kept.
+    /// what follows the rows kept. Pure: the token it drops is the caller's to release (<see cref="QueryAsync"/> does).
     /// </summary>
     internal static IReadOnlyList<QueryResult> Capped(IReadOnlyList<QueryResult> results, int? maxRows)
         => maxRows is not { } cap || results.All(r => r.Rows.Count <= cap)
@@ -536,6 +592,32 @@ public sealed class BearingHost(
                 Continuation = null,
             };
 
+    /// <summary>The continuation of each of <paramref name="results"/> that has one, in order.</summary>
+    private static List<string> Held(IEnumerable<QueryResult> results)
+        => results.Select(r => r.Continuation).OfType<string>().ToList();
+
+    /// <summary>
+    /// Releases continuations the command will not read on (<see cref="IQueryExecutor.ReleaseContinuationAsync"/>),
+    /// so the server can free what each holds before the process exits.
+    /// <para>
+    /// <b>Awaited</b>, because a process that exits abandons a request still in flight, and <b>started together</b>,
+    /// so a batch of statements waits for one bound rather than one each. <b>Never the command's problem</b>: the
+    /// executor promises not to throw, and this does not rely on it — a release that throws, faults or is cancelled
+    /// is dropped. A cancelled command (Ctrl+C) releases nothing. Nothing is logged or said about it, and no token
+    /// is put into any text (§1.3).
+    /// </para>
+    /// </summary>
+    private static Task ReleaseAsync(IQueryExecutor executor, IReadOnlyCollection<string> tokens, CancellationToken ct)
+        => tokens.Count == 0 || ct.IsCancellationRequested
+            ? Task.CompletedTask
+            : Task.WhenAll(tokens.Select(token => ReleaseOneAsync(executor, token, ct)));
+
+    private static async Task ReleaseOneAsync(IQueryExecutor executor, string token, CancellationToken ct)
+    {
+        try { await executor.ReleaseContinuationAsync(token, ct).ConfigureAwait(false); }
+        catch { /* best-effort: a cursor that was not closed expires on the server, as it would have without this */ }
+    }
+
     private static int ChunkFor(int? maxRows, long taken)
         => maxRows is { } cap
             ? (int)Math.Max(1, Math.Min(ContinuationChunkRows, cap - taken))
@@ -550,59 +632,101 @@ public sealed class BearingHost(
     /// A continuation call that fails ends the batch with that failure in place, so the caller logs it and writes
     /// nothing: a file holding the pages before the error would be a plausible-looking fraction of the answer.
     /// </para>
+    /// <para>
+    /// <paramref name="notices"/> receives the server's notice of every page of every grid (a result with columns,
+    /// the only kind an export writes), in result order and page order — a later page's included, which the merged
+    /// result cannot carry: its <see cref="QueryResult.Notice"/> stays the first page's.
+    /// </para>
+    /// <para>
+    /// <paramref name="unread"/> receives every token it will not read on — the one <paramref name="maxRows"/>
+    /// stopped at, or what it held and had not followed when a page failed or threw — on every exit. It releases
+    /// none itself: the caller does, once its clock has stopped (<see cref="QueryAsync"/>, <see cref="ReleaseAsync"/>).
+    /// </para>
     /// </summary>
     private static async Task<IReadOnlyList<QueryResult>> FollowContinuationsAsync(
-        IQueryExecutor executor, IReadOnlyList<QueryResult> results, int? maxRows, CancellationToken ct)
+        IQueryExecutor executor,
+        IReadOnlyList<QueryResult> results,
+        int? maxRows,
+        ICollection<string> notices,
+        ICollection<string> unread,
+        CancellationToken ct)
     {
-        if (!results.Any(r => r.Continuation is not null)) return results;
-
         var followed = new List<QueryResult>(results.Count);
-        foreach (var result in results)
+
+        // What this method holds and will not read on goes to `unread`: the token a read stopped at (the cap),
+        // and — when the read ends early, by a failed page or an exception — the token in hand and the tokens of
+        // the results it never got to.
+        var notFollowed = new Queue<string>(Held(results));
+        string? next = null;
+        try
         {
-            if (result.Continuation is not { } token || !result.Success)
+            foreach (var result in results)
             {
-                followed.Add(result);
-                continue;
-            }
+                if (result.Columns.Count > 0) Note(notices, result);
 
-            var rows = new List<object?[]>(result.Rows);
-            var duration = result.Duration;
-            string? next = token;
-            while (next is not null && (maxRows is not { } cap || rows.Count < cap))
-            {
-                var page = await executor
-                    .ExecuteContinuationAsync(next, ChunkFor(maxRows, rows.Count), ct)
-                    .ConfigureAwait(false);
-                if (!page.Success)
+                if (result.Continuation is not { } token)
                 {
-                    followed.Add(page);
-
-                    return followed;
+                    followed.Add(result);
+                    continue;
                 }
 
-                rows.AddRange(page.Rows);
-                duration += page.Duration;
-                next = page.Continuation;
+                notFollowed.Dequeue();
+                if (!result.Success)
+                {
+                    unread.Add(token);
+                    followed.Add(result);
+                    continue;
+                }
+
+                var rows = new List<object?[]>(result.Rows);
+                var duration = result.Duration;
+                next = token;
+                while (next is not null && (maxRows is not { } cap || rows.Count < cap))
+                {
+                    var page = await executor
+                        .ExecuteContinuationAsync(next, ChunkFor(maxRows, rows.Count), ct)
+                        .ConfigureAwait(false);
+                    if (!page.Success)
+                    {
+                        followed.Add(page);
+
+                        return followed;
+                    }
+
+                    Note(notices, page);
+                    rows.AddRange(page.Rows);
+                    duration += page.Duration;
+                    next = page.Continuation;
+                }
+
+                // A page can overshoot the cap (a filtered DynamoDB read); the cap is the caller's, so it is held here.
+                var trimmed = maxRows is { } held && rows.Count > held;
+                if (trimmed) rows.RemoveRange(maxRows!.Value, rows.Count - maxRows.Value);
+
+                // The first page's message described that page (the engine's request-budget notice), and is no longer
+                // true of the whole. Truncated is the cap stopping the read — a token still in hand, or rows dropped.
+                followed.Add(result with
+                {
+                    Rows = rows,
+                    RowCount = rows.Count,
+                    Duration = duration,
+                    Message = null,
+                    Truncated = next is not null || trimmed,
+                    Continuation = null,
+                });
+
+                if (next is not null) unread.Add(next);
+                next = null;
             }
 
-            // A page can overshoot the cap (a filtered DynamoDB read); the cap is the caller's, so it is held here.
-            var trimmed = maxRows is { } held && rows.Count > held;
-            if (trimmed) rows.RemoveRange(maxRows!.Value, rows.Count - maxRows.Value);
-
-            // The first page's message described that page (the engine's request-budget notice), and is no longer
-            // true of the whole. Truncated is the cap stopping the read — a token still in hand, or rows dropped.
-            followed.Add(result with
-            {
-                Rows = rows,
-                RowCount = rows.Count,
-                Duration = duration,
-                Message = null,
-                Truncated = next is not null || trimmed,
-                Continuation = null,
-            });
+            return followed;
         }
-
-        return followed;
+        finally
+        {
+            // `next` is still set when a page failed or threw: that token was sent and answered with no page.
+            if (next is not null) unread.Add(next);
+            foreach (var token in notFollowed) unread.Add(token);
+        }
     }
 
     /// <summary>
@@ -618,6 +742,11 @@ public sealed class BearingHost(
     /// attributes could not be read, has none to name. It still yields its (empty) tail rather than nothing, which
     /// is the shape of a statement that returns no rows at all; what the read said for itself goes to
     /// <paramref name="first"/> so the refusal can say it.
+    /// </para>
+    /// <para>
+    /// The token it holds when it stops short — the cap, a failed page, an exception, a consumer that stops reading —
+    /// is handed out in a <c>finally</c> to <see cref="FirstPage.Unread"/>, and released by the caller once the
+    /// file is in place and the log entry written (<see cref="QueryAsync"/>); a stream read to its end holds none.
     /// </para>
     /// </summary>
     private static async IAsyncEnumerable<RowBatch> ContinuedRowsAsync(
@@ -640,35 +769,60 @@ public sealed class BearingHost(
 
         var columns = page.Columns;
         long taken = 0;
-        while (true)
+
+        // The token this stream holds and has not read to the end — the page just read's, set once that page is
+        // known to be good. However the stream stops (the cap, a failed page, an exception, the consumer ending
+        // its enumeration) the finally hands it out for the caller to release; a stream read to the end holds none.
+        // When a page fails it is still the token that page was asked for with.
+        string? inHand = null;
+        try
         {
-            if (page.Error is { } error) throw new InvalidOperationException(error.Message);
-
-            // A page can overshoot the cap (a filtered DynamoDB read): the rows past it are dropped and the tail
-            // says the read was cut, as when the cap stops it with a token in hand.
-            var rows = page.Rows;
-            var over = maxRows is { } held && taken + rows.Count > held;
-            if (over) rows = rows.Take((int)(maxRows!.Value - taken)).ToList();
-
-            taken += rows.Count;
-            var next = !over && page.Continuation is { } token && (maxRows is not { } cap || taken < cap) ? token : null;
-            if (next is null)
+            while (true)
             {
-                yield return new RowBatch(columns, rows, Truncated: page.Continuation is not null || over);
-                yield break;
+                if (page.Error is { } error) throw new InvalidOperationException(error.Message);
+
+                inHand = page.Continuation;
+                Note(first.Notices, page);
+
+                // A page can overshoot the cap (a filtered DynamoDB read): the rows past it are dropped and the tail
+                // says the read was cut, as when the cap stops it with a token in hand.
+                var rows = page.Rows;
+                var over = maxRows is { } held && taken + rows.Count > held;
+                if (over) rows = rows.Take((int)(maxRows!.Value - taken)).ToList();
+
+                taken += rows.Count;
+                var next = !over && page.Continuation is { } token && (maxRows is not { } cap || taken < cap) ? token : null;
+                if (next is null)
+                {
+                    yield return new RowBatch(columns, rows, Truncated: page.Continuation is not null || over);
+                    yield break;
+                }
+
+                yield return new RowBatch(columns, rows, Truncated: false);
+
+                page = await executor.ExecuteContinuationAsync(next, ChunkFor(maxRows, taken), ct).ConfigureAwait(false);
             }
-
-            yield return new RowBatch(columns, rows, Truncated: false);
-
-            page = await executor.ExecuteContinuationAsync(next, ChunkFor(maxRows, taken), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (inHand is not null) first.Unread.Add(inHand);
         }
     }
 
-    /// <summary>What <see cref="ContinuedRowsAsync"/> learned about the read's first page that the row stream
-    /// cannot carry. Written before the first batch is yielded, read after the stream ends.</summary>
+    /// <summary>What <see cref="ContinuedRowsAsync"/> learned about the read that the row stream cannot carry. Written
+    /// as pages arrive (the first before the first batch is yielded), read after the stream ends.</summary>
     private sealed class FirstPage
     {
         public string? EmptyRead { get; set; }
+
+        /// <summary>The token the stream held when it stopped short, if any — the caller's to release, after its
+        /// clock has stopped (<see cref="QueryAsync"/>). Empty for a stream read to its end.</summary>
+        public List<string> Unread { get; } = [];
+
+        /// <summary>The server's notice of each page read, in page order (repeats kept; the response drops them).
+        /// Empty on a stream that is not read by continuation — <see cref="IQueryExecutor.StreamRowsAsync"/>'s
+        /// batches carry none, and no engine streamed that way sets a notice.</summary>
+        public List<string> Notices { get; } = [];
     }
 
     /// <summary>The sentence a successful read with no shape gave for itself (DynamoDB: "The SELECT returned no

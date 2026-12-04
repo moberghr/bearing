@@ -1,0 +1,454 @@
+{
+  "slug": "close-search-cursors",
+  "date": "2026-12-03",
+  "scope": "new-feature",
+  "change_manifest": [
+    {
+      "path": "src/Bearing.Core/Data/IDbProvider.cs",
+      "action": "modify",
+      "purpose": "IQueryExecutor.ReleaseContinuationAsync default member",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Data/Search/SearchProtocol.cs",
+      "action": "modify",
+      "purpose": "close path per engine",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Data/Search/SearchQueryExecutor.cs",
+      "action": "modify",
+      "purpose": "release; close in StreamRowsAsync; remarks",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Data.Tests/SearchProtocolTests.cs",
+      "action": "modify",
+      "purpose": "SC1",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Data.Tests/SearchQueryExecutorTests.cs",
+      "action": "modify",
+      "purpose": "SC2, SC3",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Data.Tests/SearchLiveTests.cs",
+      "action": "modify",
+      "purpose": "SC4 live",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Data.Tests/DynamoDbQueryExecutorTests.cs",
+      "action": "modify",
+      "purpose": "SC4 default member sends nothing",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.Cli/Tools/BearingHost.cs",
+      "action": "modify",
+      "purpose": "release what the command ends up holding",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.Cli.Tests/SearchExposureTests.cs",
+      "action": "modify",
+      "purpose": "SC5; fake records releases",
+      "mechanical": false
+    },
+    {
+      "path": "docs/CLI.md",
+      "action": "modify",
+      "purpose": "D5 words",
+      "mechanical": true
+    },
+    {
+      "path": "src/Bearing.App/Results/ContinuationReleases.cs",
+      "action": "create",
+      "purpose": "the release coordinator",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/Results/ContinuationPaging.cs",
+      "action": "modify",
+      "purpose": "track + sweep when a page lands",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/ViewModels/ResultSetViewModel.cs",
+      "action": "modify",
+      "purpose": "TakeContinuation",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/ViewModels/EditorTabViewModel.cs",
+      "action": "modify",
+      "purpose": "every set the tab holds as one enumeration",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/ViewModels/ExecutionViewModel.cs",
+      "action": "modify",
+      "purpose": "track built sets; sweep when a run finishes",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/ViewModels/WorkspaceViewModel.cs",
+      "action": "modify",
+      "purpose": "sweep when a tab is removed",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/ViewModels/ShellViewModel.cs",
+      "action": "modify",
+      "purpose": "release all before disposing sessions; sweep entry for views",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/ViewModels/ShellViewModel.Projects.cs",
+      "action": "modify",
+      "purpose": "sweep when a project is removed",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/Workspace/WorkspaceContext.cs",
+      "action": "modify",
+      "purpose": "owns the coordinator",
+      "mechanical": false
+    },
+    {
+      "path": "src/Bearing.App/Views/ResultViewWiring.cs",
+      "action": "modify",
+      "purpose": "sweep after Back",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.App.Tests/ContinuationReleasesTests.cs",
+      "action": "create",
+      "purpose": "SC6, SC7",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.App.Tests/ContinuationPagingTests.cs",
+      "action": "modify",
+      "purpose": "TokenExecutor records releases",
+      "mechanical": false
+    },
+    {
+      "path": ".claude/rules/data-layer.md",
+      "action": "modify",
+      "purpose": "D5 words",
+      "mechanical": true
+    },
+    {
+      "path": ".claude/rules/security.md",
+      "action": "modify",
+      "purpose": "D5 words",
+      "mechanical": true
+    },
+    {
+      "path": "README.md",
+      "action": "modify",
+      "purpose": "D5 words",
+      "mechanical": true
+    },
+    {
+      "path": "tasks/lessons.md",
+      "action": "modify",
+      "purpose": "lessons from this run",
+      "mechanical": true
+    },
+    {
+      "path": "src/Bearing.App/Workspace/ExternalScripts.cs",
+      "action": "modify",
+      "purpose": "end a tab's transit on every path of a move (added in review; in-package, no new contract)",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.App.Tests/ExternalScriptTests.cs",
+      "action": "modify",
+      "purpose": "a move ends the tab's transit on every path (review, second pass)",
+      "mechanical": false
+    },
+    {
+      "path": "tests/Bearing.App.Tests/Ui/ContinuationReleaseRunTests.cs",
+      "action": "create",
+      "purpose": "a real re-run releases the replaced result's token through the posted sweep (review, second pass)",
+      "mechanical": false
+    }
+  ],
+  "public_contracts": [
+    {
+      "kind": "method",
+      "signature": "Bearing.Core.Data.IQueryExecutor.ReleaseContinuationAsync(string continuation, CancellationToken ct)",
+      "change": "new",
+      "surface": "internal-tooling"
+    }
+  ],
+  "success_criteria": [
+    {
+      "id": "SC1",
+      "description": "the close path and body are right per engine",
+      "verification": "SearchProtocolTests",
+      "evidence_channel": "test-run",
+      "observable": "tests pass"
+    },
+    {
+      "id": "SC2",
+      "description": "ReleaseContinuationAsync sends exactly one close with the cursor to the issuing engine's close path; an unknown or other-engine token sends nothing; server error, transport failure, timeout, cancel and a disposed factory do not throw",
+      "verification": "SearchQueryExecutorTests",
+      "evidence_channel": "test-run",
+      "observable": "tests pass"
+    },
+    {
+      "id": "SC3",
+      "description": "StreamRowsAsync closes a cursor left by the cap, by a failing later request and by a consumer that stops early; a stream read to its end sends no close",
+      "verification": "SearchQueryExecutorTests",
+      "evidence_channel": "test-run",
+      "observable": "tests pass"
+    },
+    {
+      "id": "SC4",
+      "description": "live on both engines a released cursor is no longer accepted; the default member (DynamoDB) sends nothing",
+      "verification": "SearchLiveTests, DynamoDbQueryExecutorTests",
+      "evidence_channel": "test-run",
+      "observable": "tests pass with 0 skipped search tests"
+    },
+    {
+      "id": "SC5",
+      "description": "bearing query releases the first page's token and answers as before; --out releases the token --max-rows left and none when read to the end; streamed CSV likewise; a failing release does not fail the command; the query log holds the statement only",
+      "verification": "SearchExposureTests",
+      "evidence_channel": "test-run",
+      "observable": "tests pass"
+    },
+    {
+      "id": "SC6",
+      "description": "App: a re-run releases the replaced result's token once; a set a zone still holds is not released until the zone is gone; closing a tab releases; a project switch does not; with no live session nothing is sent and nothing connects; a page landing on a closed tab has its new token released",
+      "verification": "ContinuationReleasesTests",
+      "evidence_channel": "test-run",
+      "observable": "tests pass"
+    },
+    {
+      "id": "SC7",
+      "description": "a released set has no continuation and is cut short: it says more rows exist, cannot page, and is not exportable as complete (amended 2026-12-03, user-approved)",
+      "verification": "ContinuationReleasesTests",
+      "evidence_channel": "test-run",
+      "observable": "tests pass"
+    },
+    {
+      "id": "SC8",
+      "description": "rules and docs say what is closed and what is not",
+      "verification": "grep for 'close' in .claude/rules/data-layer.md §5.1c, .claude/rules/security.md §1.9d, README.md, docs/CLI.md",
+      "evidence_channel": "script-output",
+      "observable": "each file names the close and its limits"
+    },
+    {
+      "id": "SC9",
+      "description": "full suite green; live search suite with 0 skipped",
+      "verification": "dotnet test",
+      "evidence_channel": "test-run",
+      "observable": "0 failed; no SearchLiveTests skipped"
+    }
+  ],
+  "test_manifest": [
+    {
+      "path": "tests/Bearing.Data.Tests/SearchProtocolTests.cs",
+      "covers": [
+        "SC1"
+      ]
+    },
+    {
+      "path": "tests/Bearing.Data.Tests/SearchQueryExecutorTests.cs",
+      "covers": [
+        "SC2",
+        "SC3"
+      ]
+    },
+    {
+      "path": "tests/Bearing.Data.Tests/SearchLiveTests.cs",
+      "covers": [
+        "SC4"
+      ]
+    },
+    {
+      "path": "tests/Bearing.Data.Tests/DynamoDbQueryExecutorTests.cs",
+      "covers": [
+        "SC4"
+      ]
+    },
+    {
+      "path": "tests/Bearing.Cli.Tests/SearchExposureTests.cs",
+      "covers": [
+        "SC5"
+      ]
+    },
+    {
+      "path": "tests/Bearing.App.Tests/ContinuationReleasesTests.cs",
+      "covers": [
+        "SC6",
+        "SC7"
+      ]
+    },
+    {
+      "path": "tests/Bearing.App.Tests/ContinuationPagingTests.cs",
+      "covers": [
+        "SC6"
+      ]
+    },
+    {
+      "path": "tests/Bearing.App.Tests/ExternalScriptTests.cs",
+      "covers": [
+        "SC6"
+      ]
+    },
+    {
+      "path": "tests/Bearing.App.Tests/Ui/ContinuationReleaseRunTests.cs",
+      "covers": [
+        "SC6"
+      ]
+    }
+  ],
+  "out_of_scope": [
+    "shortening page_timeout",
+    "releasing on disconnect, eviction, a lost tunnel or a connection edit/delete (the result stays on screen)",
+    "connecting or prompting in order to release",
+    "a guarantee at process exit or after Ctrl+C",
+    "DynamoDB (its token holds nothing on the server)",
+    "a per-result close command in the UI",
+    "a token sent to a different server after a host edit under the same session key (pre-existing)",
+    ".claude/observability/ (dirty-worktree: untracked before this run)"
+  ],
+  "security_impact": "none",
+  "assumptions": [
+    "[VERIFIED:tests/Bearing.Data.Tests/SearchLiveTests.cs] both servers answer 200 to a close with a live cursor and then reject it (Measured_2)",
+    "[VERIFIED:src/Bearing.Data/TransactionTracking.cs] executor decorators never wrap a token engine, so the default member is their right answer",
+    "[VERIFIED:src/Bearing.App/Results/ResultSetBuilder.cs] sets are constructed in one place; only the single-statement run and FK navigation pass a SourceSession",
+    "[VERIFIED:src/Bearing.App/Workspace/WorkspaceContext.cs] AllTabs includes parked tabs",
+    "[VERIFIED:src/Bearing.App/ViewModels/ShellViewModel.cs] DisposeSessionsAsync is called fire-and-forget on quit"
+  ],
+  "risks": [
+    "a release racing a read on the same set (tab closed during Load more): the page-landed sweep releases the new token",
+    "ReplacedByRun re-push: counted as held until TakeReplacedByRun",
+    "up to 5 s added to a bearing query whose result has more rows when the server does not answer the close",
+    "the finally in the stream must not mask the stream's own failure",
+    "routes without their own trigger (zone close, script reload) release at the next sweep",
+    "dirty-worktree: .claude/observability/ untracked before this run"
+  ],
+  "open_decisions": [],
+  "plan": {
+    "batches": [
+      {
+        "id": "1",
+        "title": "Contract and engine (Core member, protocol, executor, unit + live tests)",
+        "status": "completed"
+      },
+      {
+        "id": "2",
+        "title": "bearing command (BearingHost, SearchExposureTests, docs/CLI.md)",
+        "status": "completed"
+      },
+      {
+        "id": "3",
+        "title": "App and words (coordinator, view models, triggers, tests; rules, README, lessons)",
+        "status": "completed"
+      }
+    ]
+  },
+  "implement": {
+    "completed_batches": [
+      {
+        "batch_id": "1",
+        "actual_files": [
+          "src/Bearing.Core/Data/IDbProvider.cs",
+          "src/Bearing.Data/Search/SearchProtocol.cs",
+          "src/Bearing.Data/Search/SearchQueryExecutor.cs",
+          "tests/Bearing.Data.Tests/SearchProtocolTests.cs",
+          "tests/Bearing.Data.Tests/SearchQueryExecutorTests.cs",
+          "tests/Bearing.Data.Tests/SearchLiveTests.cs",
+          "tests/Bearing.Data.Tests/DynamoDbQueryExecutorTests.cs"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "solution build exit=0, 0 errors"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "Bearing.Data.Tests Search|DynamoDbQueryExecutor filter: 1575 passed, 0 failed, 0 skipped"
+        },
+        "behavioral_diff": "IQueryExecutor.ReleaseContinuationAsync (default no-op); SearchQueryExecutor posts the cursor to the close path with a 5 s bound, silently; StreamRowsAsync closes a cursor still open when it ends early; a cancelled token sends nothing",
+        "deviations": [
+          "internal additions SearchProtocol.ClosePath, SearchQueryExecutor.CloseResponseLimitBytes and ReleaseWithin (test seam)",
+          "an already-cancelled ct sends nothing",
+          "one existing stream test's request count changed (it pinned 'left to expire')"
+        ],
+        "implementer_model": "opus"
+      },
+      {
+        "batch_id": "2",
+        "actual_files": [
+          "src/Bearing.Cli/Tools/BearingHost.cs",
+          "tests/Bearing.Cli.Tests/SearchExposureTests.cs",
+          "docs/CLI.md"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "solution build exit=0, 0 warnings, 0 errors"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "Bearing.Cli.Tests: 348 passed, 0 failed, 0 skipped"
+        },
+        "behavioral_diff": "BearingHost releases every continuation it ends up holding (first page, capped, --out at --max-rows or on a failed page, streamed CSV), awaited and together, guarded, unlogged; responses and the query log unchanged",
+        "deviations": [
+          "the token a failed or throwing continuation page was sent with is also released"
+        ],
+        "implementer_model": "sonnet"
+      },
+      {
+        "batch_id": "3",
+        "actual_files": [
+          "src/Bearing.App/Results/ContinuationReleases.cs",
+          "src/Bearing.App/Results/ContinuationPaging.cs",
+          "src/Bearing.App/ViewModels/ResultSetViewModel.cs",
+          "src/Bearing.App/ViewModels/EditorTabViewModel.cs",
+          "src/Bearing.App/ViewModels/ExecutionViewModel.cs",
+          "src/Bearing.App/ViewModels/WorkspaceViewModel.cs",
+          "src/Bearing.App/ViewModels/ShellViewModel.cs",
+          "src/Bearing.App/ViewModels/ShellViewModel.Projects.cs",
+          "src/Bearing.App/Workspace/WorkspaceContext.cs",
+          "src/Bearing.App/Views/ResultViewWiring.cs",
+          "tests/Bearing.App.Tests/ContinuationReleasesTests.cs",
+          "tests/Bearing.App.Tests/ContinuationPagingTests.cs",
+          ".claude/rules/data-layer.md",
+          ".claude/rules/security.md",
+          "README.md",
+          "tasks/lessons.md"
+        ],
+        "build": {
+          "ok": true,
+          "evidence": "solution build exit=0, 2 pre-existing warnings, 0 errors"
+        },
+        "tests": {
+          "ok": true,
+          "evidence": "Bearing.App.Tests: 3229 passed, 0 failed, 28 skipped (LookProbe, Excel readback)"
+        },
+        "behavioral_diff": "the App releases the cursor of a tracked result no tab holds any more, on run settled, page landed, tab removed, project removed, Back and quit; only over a live session; a released set has no continuation",
+        "deviations": [
+          "the run-finished sweep is posted at ContextIdle (SweepWhenSettled) because the inline coordinator takes ReplacedByRun after ExecuteAsync returns",
+          "ReleaseAllAsync reads tokens without TakeContinuation (quit may run off the UI thread)"
+        ],
+        "implementer_model": "opus"
+      }
+    ],
+    "behavioral_diff": "A cursor Bearing will not read on is closed best-effort: IQueryExecutor.ReleaseContinuationAsync (default no-op), implemented by the search executor; StreamRowsAsync closes a leftover cursor; the bearing command releases what it ends up holding; the App releases the cursor of any tracked result no tab holds any more."
+  },
+  "decisions": [
+    "2026-12-03 gate re-opened after batch 3: SC7 amended from 'does not say it has more' to 'cut short' (IsCutShort, §5.8) — user chose 'Show it as cut short'",
+    "2026-12-03 review fix pass: quit waited at most a 2 s budget for releases (tightening D4's 5 s) — superseded the same day, see next",
+    "2026-12-03 gate re-opened after the second review pass: quit starts the releases and disposes the sessions at once, without waiting — user chose 'Dispose at once, don't wait'",
+    "2026-12-03 drift (auto-fixable): src/Bearing.App/Workspace/ExternalScripts.cs added to the manifest so a moved tab's transit ends explicitly instead of by weak reference (architecture-reviewer, second pass)",
+    "2026-12-03 drift (auto-fixable): two test files joined the manifest in the second fix pass — tests/Bearing.App.Tests/ExternalScriptTests.cs and tests/Bearing.App.Tests/Ui/ContinuationReleaseRunTests.cs",
+    "2026-12-03 last review pass: plan wording aligned with the two user-approved amendments (cut short; quit disposes at once) and with the in-transit rule; spec D2 gains the batch case (ExecuteAsync ending by an exception closes the cursors of the statements before it) — same rule as the stream, no new file or contract"
+  ]
+}

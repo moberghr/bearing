@@ -215,6 +215,26 @@ public class DynamoDbQueryExecutorTests
         Assert.Equal(1, next.StatementIndex);
     }
 
+    /// <summary>A DynamoDB <c>NextToken</c> holds nothing on the server, so releasing one is the interface's default:
+    /// no call of any kind reaches the API, for a real token or for garbage.</summary>
+    [Fact]
+    public async Task Releasing_a_continuation_is_the_default_and_calls_nothing()
+    {
+        var api = new FakeDynamoDbApi();
+        api.AddTable("T", Enumerable.Range(0, 4).Select(i => FakeDynamoDbApi.Item(("pk", N(i)), ("b", S("x")))), "pk");
+        IQueryExecutor executor = Executor(api);
+        var first = Single(await executor.ExecuteAsync("select * from T", new QueryOptions { MaxRows = 2 }, CancellationToken.None));
+        Assert.NotNull(first.Continuation);
+        var (statements, listed, described) = (api.Requests.Count, api.Listed.Count, api.Described.Count);
+
+        await executor.ReleaseContinuationAsync(first.Continuation!, CancellationToken.None);
+        await executor.ReleaseContinuationAsync("not-a-token", CancellationToken.None);
+
+        Assert.Equal(statements, api.Requests.Count);
+        Assert.Equal(listed, api.Listed.Count);
+        Assert.Equal(described, api.Described.Count);
+    }
+
     [Fact]
     public async Task A_continuation_that_is_not_one_this_executor_issued_is_an_error_and_sends_nothing()
     {

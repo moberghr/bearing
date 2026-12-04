@@ -45,3 +45,76 @@ Reusable corrections and gotchas captured during work.
 - **What happened:** the spec assumed the PostgreSQL lexer reads PartiQL identically; seven divergent forms were found.
   **Rule:** decline divergent batches individually (widening only) rather than turning the guard off for the engine,
   which would empty the CLI allow-list.
+
+## 2026-11-21 — Elasticsearch and OpenSearch engines (fifth and sixth)
+
+- **What happened:** the spec was written from vendor docs, and the live containers contradicted it in five places
+  (a bare index name with a dot does not parse on Elasticsearch SQL; OpenSearch answers anything it cannot page
+  through a legacy engine that mislabels column types; an ES|QL answer can be HTTP 200 and partial; ES|QL block
+  comments nest; PPL names integer types `int` / `bigint`). Eight batches were built on the cited behaviour before
+  the live batch ran. **Rule:** for an engine reached over a wire protocol, stand the container up and measure the
+  assumptions FIRST (a short probe batch), then write the protocol and dialect batches. **When:** any spec whose
+  assumptions list cites docs for server behaviour.
+- **What happened:** an error built by Bearing quoted the cell value that did not fit its column; through
+  `bearing --out` that text reached the query log, where literal redaction does not apply. **Rule:** a message
+  Bearing composes names the column, the type and the kind of value — never row data, a cursor or a credential.
+  Server-authored error text is scrubbed and passed on; text we build must not need scrubbing. **When:** any new
+  exception or `QueryError` in a provider.
+- **What happened:** the test for "fall back to plain http only on a TLS handshake failure" passed with the filter
+  removed (a closed port fails both attempts the same way). **Rule:** for a fail-closed branch, delete the branch
+  once and watch the test go red before trusting it. **When:** tests of fallbacks, filters and refusals.
+- **What happened:** the CLI was specified not to repeat server notices; a later decision put "this answer is
+  partial" into the same notice, and the unattended host silently lost it (three reviewers raised it). **Rule:**
+  when a field gains a meaning that marks an answer incomplete, re-check every host that drops the field.
+  **When:** adding a case to `QueryResult.Notice` / `Message` / `Truncated`.
+- **What happened:** `SamePool` (App) and `SameConnection` (Sessions) disagreed about options that decide sign-in,
+  so a saved change kept the old sign-in on lease-based reads. **Rule:** an option that decides how a pool signs in
+  goes in `ProviderTraits.PoolOptions`; one that decides which server is reached goes in `NetworkOptions`.
+  **When:** adding a connection option to any engine.
+- **What happened:** the SSH test bastion stopped answering after back-to-back full runs, and 8 live tunnel tests
+  failed in `SshTunnels.ConnectAsync` with no SSH banner. **Rule:** `docker restart bearing-ssh-test`, then re-run
+  `LiveSshTunnelTests`, before reading it as a code failure. **When:** a red full suite whose only failures are
+  that class.
+
+## 2026-12-03 — closing search cursors (PR #205 review)
+
+- **What happened:** the search engines were built handing every paged SQL result a server cursor that nothing
+  closed; a PR reviewer found it, and the fix then needed a Core contract member, the engine, the command and the App. **Rule:**
+  a server-side handle a client receives (cursor, scroll, point-in-time, lease) gets an owner and a release path
+  designed with it, in the same spec — "it expires on the server" is a decision to write down, not a default.
+  **When:** any engine or protocol that hands back a token holding something on the server.
+- **What happened:** in the App one result set is held by the pane, its Back stack, a run's replaced frames and
+  inline zones at once, with no single point through which sets leave a tab; hooking each mutation would have
+  released sets a zone still showed. **Rule:** release by reachability — track what holds the resource, and on a
+  few named triggers release what no live owner reaches (parked owners count) — and keep the decision a pure
+  function so "still held" is tested without a UI. **When:** freeing anything tied to a view-model object that
+  several collections share.
+- **What happened:** the obvious "run finished" sweep point inside `ExecutionViewModel` ran before the inline
+  coordinator (which awaits the run) had taken the replaced frames and replaced the zones, so it would have released
+  nothing. **Rule:** when a step must follow work the caller does after awaiting you, post it behind that work
+  (here `DispatcherPriority.ContextIdle`) rather than run it at your own end; off the UI thread, run it at once so
+  view-model tests still see it. **When:** any "after the run" hook in a method the inline coordinator wraps.
+- **What happened:** review found quit awaiting the best-effort cursor closes (up to 5 s) before the mandatory
+  session disposal, and the command's `--out` paths closing inside the timed span the query log records. A 2 s
+  budget was the first fix; the second review removed it — quit is fire-and-forget, so any wait before the disposal
+  let process exit drop every engine's pools and tunnels undisposed. Now the closes are started (they need the
+  sessions live) and the disposal follows in the same synchronous stretch, the starting step wrapped so it cannot
+  throw past it. **Rule:** best-effort cleanup never stands in front of mandatory cleanup — not even for a short
+  budget: start it first if it needs what the mandatory step tears down, then do the mandatory step at once. Work
+  outside the thing being measured runs after the clock stops — hand its inputs out rather than doing it where they
+  arise. **When:** adding cleanup to a shutdown, dispose or logged path.
+- **What happened:** a tab moved to another project is in no tab list between `Detach` and `Adopt`, and one path of
+  the move drops it instead. The first fix held tabs in transit by weak reference so a dropped one would stop
+  counting once collected — which made "are its cursors released" depend on when the garbage collector ran, pinned
+  only by a test calling `GC.Collect`. **Rule:** a lifetime the code that starts it knows exactly is ended by that
+  code, on every path (`try`/`finally`), and held strongly meanwhile — never inferred from garbage collection.
+  **When:** any "between two steps" state another component reads.
+- **What happened:** the approved spec said a released result "no longer says it has more"; §5.8 already said a cut
+  set never looks complete, and a released result that is still on screen would have read as the whole answer and
+  exported as one. It was caught after implementation and cost a gate re-open. **Rule:** when a spec gives a result
+  set a new state, check it against the standing result-set invariants (§5.8: `HasMore`, `IsCutShort`, export
+  refusal) while writing the spec, and write the state in those terms. **When:** any spec that changes what a
+  `ResultSetViewModel` can be.
+- **What happened:** a test of "awaited, not fire-and-forget" passed against a fire-and-forget implementation,
+  because the fake answered with a completed task. **Rule:** a fake that proves waiting holds a gate, and the test
+  asserts "not complete" before opening it. **When:** any test whose claim is that something is awaited.

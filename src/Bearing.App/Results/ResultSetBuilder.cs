@@ -198,9 +198,26 @@ internal static class ResultSetBuilder
 
         // A first page the engine's request budget cut short holds fewer rows than a page and still has more
         // behind it; only the engine's own sentence says which, so it rides along (Behaviour 6).
-        return results.Select(ContinuationPaging.BudgetNotice).FirstOrDefault(n => n is not null) is { } notice
-            ? $"{line} — {notice}"
-            : line;
+        if (results.Select(ContinuationPaging.BudgetNotice).FirstOrDefault(n => n is not null) is { } budget)
+            line = $"{line} — {budget}";
+        // What the server said about its rows (QueryResult.Notice — an answer marked partial, a warning) goes after
+        // ours: it is the server's sentence, never one of Bearing's, and the result's meta row has no room for it.
+        return ServerNotice(results) is { } notice ? $"{line} — {notice}" : line;
+    }
+
+    /// <summary>Every distinct non-blank <see cref="QueryResult.Notice"/> of a run, trimmed, in result order and
+    /// joined with a space; null when no result has one. The status line is the only place a notice is shown, so
+    /// a later result's (a partial ES|QL answer as the second statement) is not dropped; the same sentence on
+    /// several results is said once.</summary>
+    private static string? ServerNotice(IReadOnlyList<QueryResult> results)
+    {
+        var notices = results
+            .Select(r => r.Notice?.Trim())
+            .Where(n => !string.IsNullOrEmpty(n))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        return notices.Count == 0 ? null : string.Join(" ", notices);
     }
 
     /// <summary>Human-friendly elapsed: "88 ms" under a second, "8.4 s" above — so a slow run reads honestly.

@@ -81,6 +81,26 @@ public sealed record QueryResult(
     /// </para>
     /// </summary>
     public string? Continuation { get; init; }
+
+    /// <summary>
+    /// What the server said about a result that <b>has rows</b> — a warning such as a default row limit it
+    /// applied, or that it marked the answer partial. Null when it said nothing. Set by the Elasticsearch and
+    /// OpenSearch executors only; every other engine leaves it null.
+    /// <para>
+    /// <b>Who reads it:</b> the App's status line for a run, which says every distinct notice of the run's results
+    /// in result order (<c>ResultSetBuilder.DescribeResults</c>), where a continuation page's notice is not shown;
+    /// and the <c>bearing</c> command, which carries each result's notice, trimmed, as its <c>notice</c> field (a
+    /// <c>notice:</c> line under <c>--table</c>/<c>--tsv</c>) and lists the distinct notices of every page it
+    /// exported, continuation pages included, in the export response's <c>notices</c>.
+    /// </para>
+    /// <para>
+    /// A member of its own because <see cref="Message"/> cannot carry it: <c>Message</c> is shown only for a
+    /// result without columns, and on a result with a <see cref="Continuation"/> both hosts read it as the
+    /// request-budget notice (<c>ContinuationPaging.BudgetNotice</c>, <c>CellValue.StoppedByBudget</c>), so a
+    /// server's sentence put there would be mistaken for one of ours.
+    /// </para>
+    /// </summary>
+    public string? Notice { get; init; }
 }
 
 /// <summary>

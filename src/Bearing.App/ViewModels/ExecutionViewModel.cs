@@ -650,6 +650,9 @@ public sealed partial class ExecutionViewModel : ObservableObject
                 await RunFetchAsync(info, tab, run, fetchSql, opensTransaction, scan.IsFullScan, final: true, refusal, ct);
             }
         }, "Query cancelled by user.", "Execution error");
+
+        // The results this run replaced: released once the caller has settled the tab (ContinuationReleases).
+        _ctx.Continuations.SweepWhenSettled();
     }
 
     /// <summary>
@@ -883,6 +886,7 @@ public sealed partial class ExecutionViewModel : ObservableObject
                     results, sql, session.Snapshot, ProviderTraits.For(info), SessionPolicy.IsReadOnly(info), run,
                     session.Key);
                 ScanConfirmation.Mark(sets, fullScan);
+                _ctx.Continuations.Track(sets);
                 tab.SetRunResults(sets);
             }
             LogExecution(info, run.LogSql, results, _ctx.Transactions.For(tab)?.Id, run.LogParameters, tab.ScriptPath);
@@ -1549,9 +1553,11 @@ public sealed partial class ExecutionViewModel : ObservableObject
             var results = await ExecutorFor(tab, session)
                 .ExecuteAsync(sql, new QueryOptions { MaxRows = PageSize }, ct);
             var info = _ctx.EffectiveConnection(tab);
-            (into ?? tab).Push(ResultSetBuilder.BuildResultSets(
+            var sets = ResultSetBuilder.BuildResultSets(
                 results, sql, session.Snapshot, ProviderTraits.For(session.Info),
-                info is not null && SessionPolicy.IsReadOnly(info), sourceSession: session.Key));
+                info is not null && SessionPolicy.IsReadOnly(info), sourceSession: session.Key);
+            _ctx.Continuations.Track(sets);
+            (into ?? tab).Push(sets);
             // The connection has to travel here too, or a 57014 from its own statement timeout reads as
             // "nothing in Bearing asked for this" — a confident wrong answer about a limit we set (#105).
             RunFinished(tab, ResultSetBuilder.DescribeResults(

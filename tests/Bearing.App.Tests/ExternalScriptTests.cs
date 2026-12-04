@@ -544,6 +544,84 @@ public class ExternalScriptTests : IDisposable
         Assert.Empty(inB.InlineZones);
     }
 
+    // ---- moving, and the server cursors its results hold (spec 2026-12-03-close-search-cursors, D4) --------
+
+    /// <summary>The move drops the tab (the target already shows the file): the move is over, so the dropped tab is
+    /// no longer in transit and its result's cursor is released at once — not at some later sweep, and not when the
+    /// garbage collector gets round to it.</summary>
+    [Fact]
+    public async Task Moving_onto_a_tab_that_already_shows_the_file_releases_the_dropped_tabs_cursor_at_once()
+    {
+        var (vm, inA, inB, executor) = await CursorOnAMovingTabAsync();
+        var result = inA.LastResult!;
+
+        Assert.True(await vm.MoveTabToProjectAsync(inA, Dir("b")));
+        await vm.Context.Continuations.WhenReleased();
+
+        Assert.Same(inB, vm.Workspace.SelectedTab);
+        Assert.Empty(vm.Context.InTransit);
+        Assert.Equal(["r1t1"], executor.Released);
+        Assert.Null(result.Continuation);
+    }
+
+    /// <summary>A target that cannot be opened (a file stands where its folder would be): the tab is put back, its
+    /// move is over, and its result still pages on the cursor it had — nothing was released.</summary>
+    [Fact]
+    public async Task A_move_that_fails_leaves_nothing_in_transit_and_the_tab_still_pages()
+    {
+        var (vm, inA, _, executor) = await CursorOnAMovingTabAsync();
+        var result = inA.LastResult!;
+        var notAProject = Path.Combine(_root, "not-a-project");
+        File.WriteAllText(notAProject, "a file where the project folder would be");
+
+        Assert.False(await vm.MoveTabToProjectAsync(inA, notAProject));
+        await vm.Context.Continuations.WhenReleased();
+
+        Assert.Empty(vm.Context.InTransit);
+        Assert.Contains(inA, vm.Workspace.Tabs);
+        Assert.Empty(executor.Released);
+        await vm.Execution.LoadMoreAsync(result);
+        Assert.Equal(["r1t1"], executor.Continued);
+        Assert.Equal("r1t2", result.Continuation);
+    }
+
+    /// <summary>Something throws after the tab left its strip and before it is adopted: the move is still over. The
+    /// tab is in no list any more, so it is not left counted as in transit, and its result's cursor is released.</summary>
+    [Fact]
+    public async Task A_move_that_throws_part_way_leaves_nothing_in_transit_and_releases_the_lost_tabs_cursor()
+    {
+        var (vm, inA, _, executor) = await CursorOnAMovingTabAsync();
+        inA.Text = "select 1 -- edited in a";                 // so the move carries the text over, and commits edits
+        vm.Context.CommitOpenEdits = () => throw new InvalidOperationException("boom");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => vm.MoveTabToProjectAsync(inA, Dir("b")));
+        await vm.Context.Continuations.WhenReleased();
+
+        Assert.Empty(vm.Context.InTransit);
+        Assert.Equal(["r1t1"], executor.Released);
+    }
+
+    /// <summary>Project b shows <c>report.sql</c>; project a, on screen, has a second tab on that file whose run left a
+    /// result holding a server cursor (<c>r1t1</c>), on a session still live.</summary>
+    private async Task<(ShellViewModel Vm, EditorTabViewModel InA, EditorTabViewModel InB,
+        ContinuationPagingTests.TokenExecutor Executor)> CursorOnAMovingTabAsync()
+    {
+        var executor = new ContinuationPagingTests.TokenExecutor { TotalRows = 250, TokensNameTheRun = true };
+        var vm = NewVm(new FakeProvider { Executor = executor });
+        await SeedAsync(vm, Dir("b"), "b");
+        var file = Outside("report.sql", "select 1");
+        await vm.OpenScriptFilesAsync([file]);
+        var inB = vm.Workspace.SelectedTab!;
+        var a = await SeedAsync(vm, Dir("a"), "a");
+        var inA = vm.Workspace.NewTab("select 1", file);
+        vm.Connections.SetTabConnection(inA, a.Id);
+        vm.Workspace.SelectedTab = inA;
+        await vm.Execution.ExecuteAsync("select 1");
+        Assert.Equal("r1t1", inA.LastResult?.Continuation);
+
+        return (vm, inA, inB, executor);
+    }
+
     [Fact]
     public async Task Scratch_tabs_and_a_tabs_own_project_are_not_move_targets()
     {

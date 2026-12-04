@@ -246,6 +246,24 @@ public sealed class ExternalScripts
         _workspace.Detach(tab);
         try
         {
+            return await SettleDetachedAsync(tab, projectDirectory);
+        }
+        finally
+        {
+            // The move is over, whichever way it went, and only this method knows it. Adopted — back home or by the
+            // target — the tab's transit has ended already. Otherwise it was dropped: the target already shows the
+            // file, or something threw. No list will hold it again, so its transit ends here and a sweep releases
+            // the server cursors of its results now rather than at some later trigger.
+            if (_ctx.EndTransit(tab)) _ctx.Continuations.Sweep();
+        }
+    }
+
+    /// <summary>The rest of <see cref="MoveToProjectAsync"/>, once the tab is off its strip: bring the target on
+    /// screen, then adopt the tab there, or back where it was, or drop it for the target's own tab on the file.</summary>
+    private async Task<bool> SettleDetachedAsync(EditorTabViewModel tab, string projectDirectory)
+    {
+        try
+        {
             await _openProject(projectDirectory);
         }
         catch (Exception ex)

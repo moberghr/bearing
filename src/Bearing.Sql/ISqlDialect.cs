@@ -205,6 +205,11 @@ public interface ISqlDialect
     /// even though its lead verb is on <see cref="ExternalReadVerbs"/>: the name of the shape, or null. Where
     /// <see cref="ExternalDeniedRelations"/> fences a catalog, this fences a command that reads one for you
     /// (MySQL's <c>SHOW CREATE USER</c> prints the password hash). Same accident-prevention posture.
+    /// <para>
+    /// A dialect refusing a shape for another reason answers with a whole sentence ending in <c>.</c> instead,
+    /// which <see cref="ExternalSqlPolicy.Refuse"/> passes on as it is — the credential sentence it wraps a
+    /// shape name in would not be true of it (§1.1).
+    /// </para>
     /// </summary>
     string? ExternalDeniedStatement(string statement) => null;
 
@@ -352,6 +357,18 @@ public interface ISqlDialect
     /// that never closed, and completion returned nothing for the rest of the buffer.
     /// </summary>
     bool InStringLiteral(string sql, int offset);
+
+    /// <summary>
+    /// Whether the completion engine should read <paramref name="sql"/> at all with the caret at
+    /// <paramref name="caret"/>. Asked next to <see cref="InStringLiteral"/>, before anything is parsed; false
+    /// gives the same empty result a caret inside a string does.
+    /// <para>
+    /// True by default — every engine whose buffer is statements the grammar reads. A dialect overrides it
+    /// where part of the buffer is not that grammar's language (a request body the grammar cannot parse), so
+    /// the engine does not offer SQL keywords there.
+    /// </para>
+    /// </summary>
+    bool CompletesAt(string sql, int caret) => true;
 
     /// <summary>
     /// <paramref name="sql"/> with its literal <em>values</em> replaced by <c>?</c>, keeping the shape
