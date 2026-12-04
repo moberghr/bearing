@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Avalonia;
 
 namespace Bearing.App;
@@ -42,6 +43,39 @@ public static class AppBuilderFactory
         Views.AppMenuBar.Enabled = OperatingSystem.IsMacOS();
         return Configure()
             .UsePlatformDetect()
-            .With(new X11PlatformOptions { WmClass = WindowClass });
+            .With(new X11PlatformOptions { WmClass = WindowClass })
+            .With(new AvaloniaNativePlatformOptions
+            {
+                RenderingMode = MacRenderingModes(Environment.GetEnvironmentVariable(MacRendererVariable)),
+            });
     }
+
+    /// <summary>Environment variable that picks the macOS renderer for one launch: <c>metal</c>,
+    /// <c>opengl</c> or <c>software</c>. Anything else, or nothing, is the default below.</summary>
+    public const string MacRendererVariable = "BEARING_MAC_RENDERER";
+
+    /// <summary>
+    /// The macOS rendering modes to try, in order: OpenGL, then software — <b>not Metal</b>, which Avalonia 12
+    /// made its first choice (its documentation still names OpenGL).
+    /// <para>
+    /// Avalonia #22297 (open as of 12.1): under Metal a new native popup window's first frame is rendered
+    /// synchronously on the UI thread, and the UI can freeze while it waits. A recording of Bearing on an
+    /// M1 MacBook shows what that report describes — with the completion popup open the editor stopped for
+    /// about a second at a time and then replayed the keys typed meanwhile. The report says the freeze does
+    /// not reproduce with Metal off or with popups embedded in the window; this takes the first, which
+    /// leaves every popup a real window and is the renderer Avalonia 11 used.
+    /// </para>
+    /// <para>
+    /// <b>Not measured on a Mac by whoever wrote this</b> — the cause is the upstream report's, matched to
+    /// the recording by its symptom. The variable is there so it can be settled on one machine:
+    /// <c>BEARING_MAC_RENDERER=metal</c> puts Metal first again. Revisit when #22297 is fixed.
+    /// </para>
+    /// </summary>
+    public static IReadOnlyList<AvaloniaNativeRenderingMode> MacRenderingModes(string? requested)
+        => requested?.Trim().ToLowerInvariant() switch
+        {
+            "metal" => [AvaloniaNativeRenderingMode.Metal, AvaloniaNativeRenderingMode.OpenGl, AvaloniaNativeRenderingMode.Software],
+            "software" => [AvaloniaNativeRenderingMode.Software],
+            _ => [AvaloniaNativeRenderingMode.OpenGl, AvaloniaNativeRenderingMode.Software],
+        };
 }
