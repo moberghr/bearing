@@ -28,8 +28,10 @@ internal sealed record SearchContinuation(
 
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.Never };
 
-    /// <summary>The endpoint the cursor came from and goes back to.</summary>
-    public SearchEndpoint Endpoint => SearchProtocol.EndpointFor(Engine, Language);
+    /// <summary>The endpoint the cursor came from and goes back to: the one <see cref="SearchProtocol.EndpointFor(SearchEngine, SearchLanguage, SearchServer)"/>
+    /// gives for <paramref name="server"/> — the issuing connection's, since a token goes back only to the session
+    /// that issued it (§5.8), so a 6.x cursor returns to <c>/_xpack/sql</c>. The token does not carry the path.</summary>
+    public SearchEndpoint EndpointOn(SearchServer server) => SearchProtocol.EndpointFor(Engine, Language, server);
 
     /// <summary>
     /// The token as an opaque string: <see cref="Prefix"/> then base64url JSON. Only a SQL result pages, so a

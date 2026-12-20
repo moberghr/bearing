@@ -25,6 +25,14 @@ internal enum SearchEngine
 /// </summary>
 internal sealed record SearchResponse(int StatusCode, byte[] Body, IReadOnlyList<string> Warnings)
 {
+    /// <summary>
+    /// The answer carried a <c>WWW-Authenticate</c> header — the server asked for sign-in. On a 401 it is what makes
+    /// the 401 a refused sign-in (<see cref="SearchConnectionFactory.SendAsync"/>): Elasticsearch sends one on every
+    /// sign-in failure (measured on 9.5.6: no credentials, a wrong password and a bad API key), while a 401 without
+    /// one — AWS refusing a path — is not about credentials. False unless the transport saw the header.
+    /// </summary>
+    public bool Challenged { get; init; }
+
     /// <summary>A 2xx status.</summary>
     public bool IsSuccess => StatusCode is >= 200 and < 300;
 
@@ -176,7 +184,10 @@ internal sealed class HttpSearchApi : ISearchApi
 
         var body = await ReadBoundedAsync(response.Content, maxResponseBytes, ct).ConfigureAwait(false);
 
-        return new SearchResponse((int)response.StatusCode, body, warnings);
+        return new SearchResponse((int)response.StatusCode, body, warnings)
+        {
+            Challenged = response.Headers.NonValidated.Contains("WWW-Authenticate"),
+        };
     }
 
     public void Dispose() => _client.Dispose();

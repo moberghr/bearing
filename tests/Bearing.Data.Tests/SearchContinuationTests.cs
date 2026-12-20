@@ -36,7 +36,7 @@ public class SearchContinuationTests
         Assert.Equal(cursor, decoded.Cursor);
         Assert.Equal(index, decoded.StatementIndex);
         Assert.Equal(Layout.Columns, decoded.Layout.Columns);
-        Assert.Same(SearchProtocol.EndpointFor(Enum.Parse<SearchEngine>(engineName), SearchLanguage.Sql), decoded.Endpoint);
+        Assert.Same(SearchProtocol.EndpointFor(Enum.Parse<SearchEngine>(engineName), SearchLanguage.Sql), decoded.EndpointOn(SearchServer.Unknown));
     }
 
     [Fact]

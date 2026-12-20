@@ -48,6 +48,11 @@ internal static class SearchErrors
     internal const string CanceledCode = "BearingCanceled";
     internal const string RedirectCode = "BearingRedirect";
 
+    /// <summary>A 401 that carried no <c>WWW-Authenticate</c> challenge (<see cref="NoChallengeError"/>): the
+    /// <c>HTTP n</c> code every server error without a type of its own gets, so it classifies
+    /// <see cref="DbErrorKind.Unknown"/>, never <see cref="DbErrorKind.Authentication"/>.</summary>
+    internal const string NoChallengeCode = "HTTP 401";
+
     /// <summary>A 400 whose reason reads <c>line L:C: …</c> but whose type is not one of
     /// <see cref="SyntaxTypes"/> — the server pointed into the statement, so it is the statement's shape.</summary>
     internal const string SyntaxCode = "BearingSyntax";
@@ -143,6 +148,33 @@ internal static class SearchErrors
                 + (engine == SearchEngine.Elasticsearch ? ", or choose API key authentication." : "."),
         };
     }
+
+    /// <summary>
+    /// An HTTP 401 that carried no <c>WWW-Authenticate</c> challenge, as the <see cref="QueryError"/> it is shown as:
+    /// the server did not ask for sign-in, so the sign-in sentence (and a password prompt) would point at the wrong
+    /// cause — AWS answers a path it blocks this way (<c>{"Message":"Your request: '/_sql' is not allowed."}</c>, issue
+    /// #209). Says what was observed and quotes the server's reason, scrubbed; it does not guess why. Code
+    /// <c>HTTP 401</c>, so it classifies <see cref="DbErrorKind.Unknown"/>, never <see cref="DbErrorKind.Authentication"/>.
+    /// </summary>
+    internal static QueryError NoChallengeError(SearchEngine engine, byte[] body)
+    {
+        var (_, reason, details, _) = ReadEnvelope(body);
+        var said = (reason ?? details ?? Excerpt(body)).Trim();
+        var text = $"{EngineName(engine)} answered HTTP 401 without asking for sign-in, so different credentials "
+                   + "may not help. "
+                   + (said.Length == 0 ? "It gave no reason." : $"It said: {said}");
+
+        return new QueryError(Scrub(text), NoChallengeCode, null);
+    }
+
+    /// <summary>
+    /// The root (<c>GET /</c>), asked for the server's version, failed in a way that says nothing about the version
+    /// (a 5xx, a 429): nothing else is sent on a guess about which paths this server takes. Names the request and
+    /// the status, then the server's own reason (<paramref name="reason"/>, already scrubbed).
+    /// </summary>
+    internal static string RootUnreadSentence(SearchEngine engine, int status, string reason)
+        => $"Could not read the server's version: {EngineName(engine)} answered GET / with HTTP "
+           + $"{status.ToString(CultureInfo.InvariantCulture)}, so nothing else was sent. It said: {reason.Trim()}";
 
     /// <summary>
     /// The sentence for a statement stopped by the connection's own clock (<see cref="SessionPolicy"/>,
@@ -472,8 +504,9 @@ internal static class SearchErrors
     private static string Lead(string? language, string text)
         => string.IsNullOrWhiteSpace(language) ? text : $"{language}: {text}";
 
-    /// <summary>The envelope's type, reason and details; all null when the body is not JSON or has no
-    /// <c>error</c>. A string <c>error</c> is the reason.</summary>
+    /// <summary>The envelope's type, reason and details; all null when the body is not JSON or has neither
+    /// <c>error</c> nor a top-level <c>Message</c>. A string <c>error</c> is the reason; with no <c>error</c>, a
+    /// top-level string <c>Message</c> or <c>message</c> is (AWS's shape for a refused request).</summary>
     private static (string? Type, string? Reason, string? Details, string? RootCause) ReadEnvelope(byte[] body)
     {
         if (body.Length == 0)
@@ -484,10 +517,14 @@ internal static class SearchErrors
         try
         {
             using var document = JsonDocument.Parse(body);
-            if (document.RootElement.ValueKind != JsonValueKind.Object
-                || !document.RootElement.TryGetProperty("error", out var error))
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
                 return (null, null, null, null);
+            }
+            if (!document.RootElement.TryGetProperty("error", out var error))
+            {
+                var message = StringOf(document.RootElement, "Message") ?? StringOf(document.RootElement, "message");
+                return (null, message, null, null);
             }
 
             return error.ValueKind switch
@@ -571,6 +608,18 @@ internal static class SearchErrors
 internal sealed class SearchConfigurationException : Exception
 {
     public SearchConfigurationException(string message) : base(message)
+    {
+    }
+}
+
+/// <summary>
+/// The server reports an Elasticsearch older than Bearing works with (<see cref="SearchServer.RefusalSentence"/>).
+/// The message is the whole sentence, naming the version the server reported. Not a sign-in failure: it classifies
+/// <see cref="DbErrorKind.Unknown"/>, so no password is asked for again.
+/// </summary>
+internal sealed class SearchServerTooOldException : Exception
+{
+    public SearchServerTooOldException(string message) : base(message)
     {
     }
 }

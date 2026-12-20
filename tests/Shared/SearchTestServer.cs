@@ -36,6 +36,9 @@ public static class SearchTestServer
     public const string DefaultSecureEndpoint = "https://localhost:19202";
     public const string DefaultSecurePassword = "Bearing-Test-1";
 
+    /// <summary>The Elasticsearch 6.8 node (#209): the oldest Bearing works with, security off.</summary>
+    public const string DefaultLegacyElasticsearchEndpoint = "http://localhost:19203";
+
     /// <summary>The built-in superuser the secured node's password is set for.</summary>
     public const string SecureUser = "elastic";
 
@@ -51,6 +54,12 @@ public static class SearchTestServer
     public static Uri SecureEndpoint => new(Setting("BEARING_TEST_ELASTICSEARCH_SECURE_ENDPOINT", DefaultSecureEndpoint));
 
     public static string SecurePassword => Setting("BEARING_TEST_ELASTICSEARCH_SECURE_PASSWORD", DefaultSecurePassword);
+
+    /// <summary>The Elasticsearch 6.8 node (<c>BEARING_TEST_ELASTICSEARCH6_ENDPOINT</c>).</summary>
+    public static Uri LegacyEndpoint => new(Setting("BEARING_TEST_ELASTICSEARCH6_ENDPOINT", DefaultLegacyElasticsearchEndpoint));
+
+    /// <summary>An Elasticsearch <see cref="ConnectionInfo"/> aimed at the 6.8 node: no user, TLS mode Disable.</summary>
+    public static ConnectionInfo LegacyInfo() => For(SearchProvider.ElasticsearchId, LegacyEndpoint, null, user: "");
 
     public static SearchProvider Provider(string providerId) => providerId switch
     {
@@ -97,12 +106,20 @@ public static class SearchTestServer
         => RequireAsync(Endpoint(providerId), $"No {Provider(providerId).DisplayName} reachable for integration test",
             secured: false);
 
+    /// <summary>Skip unless the Elasticsearch 6.8 node answers.</summary>
+    public static Task RequireLegacyAsync()
+        => RequireAsync(LegacyEndpoint, "No Elasticsearch 6.8 reachable for integration test", secured: false);
+
     /// <summary>Skip unless the secured Elasticsearch node answers.</summary>
     public static Task RequireSecureAsync()
         => RequireAsync(SecureEndpoint, "No secured Elasticsearch reachable for integration test", secured: true);
 
     /// <summary>Fixtures on the plain server for <paramref name="providerId"/>; the caller disposes them.</summary>
     public static SearchFixtures Fixtures(string providerId) => new(Endpoint(providerId), user: null, password: null);
+
+    /// <summary>Fixtures on the 6.8 node, made the way 6.x takes them (<see cref="SearchFixtures.TypedServer"/>); the
+    /// caller disposes them.</summary>
+    public static SearchFixtures LegacyFixtures() => new(LegacyEndpoint, user: null, password: null) { TypedServer = true };
 
     /// <summary>Fixtures on the secured node, signed in as <see cref="SecureUser"/>; the caller disposes them.</summary>
     public static SearchFixtures SecureFixtures() => new(SecureEndpoint, SecureUser, SecurePassword);
@@ -209,6 +226,13 @@ public sealed class SearchFixtures : IAsyncDisposable
     public Uri Endpoint { get; }
 
     /// <summary>
+    /// The server is Elasticsearch 6.x, whose index and bulk APIs still have mapping types: an index is created with
+    /// <c>include_type_name=false</c> (so the same typeless mapping is accepted) and documents are written through the
+    /// <c>_doc</c> type.
+    /// </summary>
+    public bool TypedServer { get; init; }
+
+    /// <summary>
     /// The fixtures' own client. Redirects are not followed. A certificate is accepted whatever its chain only when
     /// the endpoint is loopback — the secured test node's self-made CA, which nothing trusts — and is validated
     /// normally anywhere else. Test plumbing only: the provider under test does its own TLS (§1.4).
@@ -245,7 +269,7 @@ public sealed class SearchFixtures : IAsyncDisposable
     {
         name ??= SearchTestServer.UniqueName(stem);
         _indices.Add(name);
-        await Expect(HttpMethod.Put, $"/{Uri.EscapeDataString(name)}",
+        await Expect(HttpMethod.Put, $"/{Uri.EscapeDataString(name)}" + (TypedServer ? "?include_type_name=false" : ""),
             $$$"""{"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{{{properties}}}}}""")
             .ConfigureAwait(false);
 
@@ -283,10 +307,15 @@ public sealed class SearchFixtures : IAsyncDisposable
         }
         if (body.Length == 0) return;
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"/{Uri.EscapeDataString(target)}/_bulk?refresh=true")
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/{Uri.EscapeDataString(target)}{(TypedServer ? "/_doc" : "")}/_bulk?refresh=true")
         {
             Content = new StringContent(body.ToString(), Encoding.UTF8, "application/x-ndjson"),
         };
+        if (TypedServer)
+        {
+            // 6.8 answers a charset parameter on the bulk body's media type with 406 (measured).
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/x-ndjson");
+        }
         var response = await SendAsync(request).ConfigureAwait(false);
         Check(response, $"bulk into {target}");
 
@@ -306,6 +335,10 @@ public sealed class SearchFixtures : IAsyncDisposable
 
         return alias;
     }
+
+    /// <summary>Close <paramref name="index"/> (one this fixture set made; it is still deleted on dispose).</summary>
+    public Task CloseIndexAsync(string index)
+        => Expect(HttpMethod.Post, $"/{Uri.EscapeDataString(index)}/_close");
 
     /// <summary>The raw answer to adding an alias — for the engine that refuses one on a data stream.</summary>
     public Task<RawSearchResponse> TryCreateAliasAsync(string target, string alias)

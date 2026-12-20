@@ -181,6 +181,44 @@ public class SearchErrorsTests
         Assert.Equal(DbErrorKind.Authentication, SearchErrors.ClassifyState(unauthorized.SqlState));
     }
 
+    /// <summary>#209: AWS's refusal has no <c>error</c> envelope, only a top-level <c>Message</c>; that is the reason
+    /// shown, rather than the raw JSON.</summary>
+    [Theory]
+    [InlineData("""{"Message":"Your request: '/_sql' is not allowed."}""")]
+    [InlineData("""{"message":"Your request: '/_sql' is not allowed."}""")]
+    public void A_top_level_message_is_the_reason_when_there_is_no_error_envelope(string body)
+    {
+        var error = SearchErrors.ToQueryError(403, Utf8(body), null, null);
+
+        Assert.Equal("Your request: '/_sql' is not allowed.", error.Message);
+    }
+
+    [Fact]
+    public void The_error_envelope_wins_over_a_top_level_message()
+    {
+        var error = SearchErrors.ToQueryError(
+            400, Utf8("""{"error":{"type":"parsing_exception","reason":"bad query"},"message":"other"}"""), null, null);
+
+        Assert.Equal("bad query", error.Message);
+        Assert.Equal("parsing_exception", error.SqlState);
+    }
+
+    [Fact]
+    public void A_401_without_a_challenge_is_said_as_such_scrubbed_and_unknown()
+    {
+        var quoted = SearchErrors.NoChallengeError(
+            SearchEngine.OpenSearch, Utf8("""{"Message":"denied for Authorization: Basic ZWxhc3RpYzpzZWNyZXQ="}"""));
+        var silent = SearchErrors.NoChallengeError(SearchEngine.Elasticsearch, []);
+
+        Assert.StartsWith("OpenSearch answered HTTP 401 without asking for sign-in", quoted.Message);
+        Assert.DoesNotContain("ZWxhc3RpYzpzZWNyZXQ", quoted.Message);
+        Assert.Equal(DbErrorKind.Unknown, SearchErrors.ClassifyState(quoted.SqlState));
+        Assert.Equal(
+            "Elasticsearch answered HTTP 401 without asking for sign-in, so different credentials may not help. "
+            + "It gave no reason.",
+            silent.Message);
+    }
+
     // ---- Classification --------------------------------------------------------------------------------
 
     [Theory]
