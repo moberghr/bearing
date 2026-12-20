@@ -17,16 +17,19 @@ namespace Bearing.Sessions;
 /// </summary>
 internal static class ConnectionFactoryBuilder
 {
-    public static async Task<(IDbProvider Provider, IDbConnectionFactory Factory, Credential Credential, SshTunnelHandle? Tunnel)> BuildAsync(
+    /// <param name="userAsked">The user asked for this connect (Connect / Reconnect). Only an AWS Session
+    /// Manager tunnel reads it: such a connect may open the browser for a login inside the cooldown
+    /// (<see cref="AwsTunnels.OpenAsync"/>). A query run, a tree expand or a warm-up passes false.</param>
+    public static async Task<(IDbProvider Provider, IDbConnectionFactory Factory, Credential Credential, ITunnelHandle? Tunnel)> BuildAsync(
         IProviderRegistry providers, CredentialResolver? credentials, ConnectionInfo info,
-        bool forceRefresh, CancellationToken ct)
+        bool forceRefresh, CancellationToken ct, bool userAsked = false)
     {
         var credential = credentials is null
             ? new Credential(null, null)
             : await credentials.ResolveAsync(info, forceRefresh, ct);
         var provider = providers.Get(info.ProviderId);
         var target = credential.ApplyTo(info);
-        var tunnel = await RouteAsync(credentials, provider, target, ct);
+        var tunnel = await RouteAsync(credentials, provider, target, ct, userAsked: userAsked);
         try
         {
             return (provider, CreateFactory(provider, target, credential.Secret, tunnel), credential, tunnel);
@@ -44,13 +47,14 @@ internal static class ConnectionFactoryBuilder
     /// <summary>
     /// Build a throwaway factory with the credential the caller has in hand — the connection dialog's Test, with
     /// a typed password and SSH secret not saved yet — test it, and tear it all down. Same route as
-    /// <see cref="BuildAsync"/>, so a test reaches the server the way a connect will.
+    /// <see cref="BuildAsync"/>, so a test reaches the server the way a connect will. Test is the user asking,
+    /// and an AWS Session Manager session it opens is its own: never the pools', and ended here.
     /// </summary>
     public static async Task<bool> TestAsync(IProviderRegistry providers, CredentialResolver? credentials,
         ConnectionInfo info, string? password, string? sshSecret, CancellationToken ct)
     {
         var provider = providers.Get(info.ProviderId);
-        var tunnel = await RouteAsync(credentials, provider, info, ct, sshSecret);
+        var tunnel = await RouteAsync(credentials, provider, info, ct, sshSecret, userAsked: true, ownSession: true);
         try
         {
             var factory = CreateFactory(provider, info, password, tunnel);
@@ -80,10 +84,10 @@ internal static class ConnectionFactoryBuilder
     /// for its certificate, <c>Host</c> header and signature. Only the factory sees the loopback end (§1.12).
     /// </summary>
     internal static IDbConnectionFactory CreateFactory(
-        IDbProvider provider, ConnectionInfo info, string? password, SshTunnelHandle? tunnel)
+        IDbProvider provider, ConnectionInfo info, string? password, ITunnelHandle? tunnel)
         => CreateFactory(provider, info, password, tunnel?.Endpoint);
 
-    /// <summary><see cref="CreateFactory(IDbProvider, ConnectionInfo, string?, SshTunnelHandle?)"/> for a loopback
+    /// <summary><see cref="CreateFactory(IDbProvider, ConnectionInfo, string?, ITunnelHandle?)"/> for a loopback
     /// end already in hand (null = no tunnel).</summary>
     internal static IDbConnectionFactory CreateFactory(
         IDbProvider provider, ConnectionInfo info, string? password, TunnelEndpoint? tunnel)
@@ -92,51 +96,68 @@ internal static class ConnectionFactoryBuilder
             : provider.CreateConnectionFactory(info, password, tunnel);
 
     /// <summary>
-    /// For a connection with an <see cref="ConnectionInfo.SshTunnel"/>, a freshly opened tunnel; null for a direct
-    /// one. <paramref name="info"/> is never rewritten: the caller hands it, as it is, and the tunnel to
-    /// <see cref="CreateFactory(IDbProvider, ConnectionInfo, string?, SshTunnelHandle?)"/>, owns the tunnel and
+    /// For a connection with an <see cref="ConnectionInfo.SshTunnel"/> or an <see cref="ConnectionInfo.AwsTunnel"/>,
+    /// a freshly opened tunnel (or a lease on a shared one); null for a direct connection. <paramref name="info"/>
+    /// is never rewritten: the caller hands it, as it is, and the tunnel to
+    /// <see cref="CreateFactory(IDbProvider, ConnectionInfo, string?, ITunnelHandle?)"/>, owns the tunnel and
     /// disposes it after the factory built on it. Only the factory sees the loopback end; sessions, messages and
     /// pool identity keep the real host.
+    /// <para>
+    /// A connection naming <b>both</b> tunnels is refused — only a hand-edited project can — never routed through
+    /// one of them with the other silently ignored.
+    /// </para>
     /// </summary>
-    internal static async Task<SshTunnelHandle?> RouteAsync(
+    internal static async Task<ITunnelHandle?> RouteAsync(
         CredentialResolver? credentials, IDbProvider provider, ConnectionInfo info, CancellationToken ct,
-        string? typedSshSecret = null)
+        string? typedSshSecret = null, bool userAsked = false, bool ownSession = false)
     {
-        if (info.SshTunnel is null)
+        if (info.SshTunnel is null && info.AwsTunnel is null)
         {
             return null;
         }
-        if (!provider.SupportsSshTunnel)
+        if (info.SshTunnel is not null && info.AwsTunnel is not null)
+        {
+            throw new ConnectionFailedException(
+                $"'{info.Name}' names both an SSH tunnel and an AWS Session Manager tunnel. Remove one of them from "
+                + "the connection.");
+        }
+        var aws = info.AwsTunnel is not null;
+        if (!provider.SupportsTunnel)
         {
             // Only a hand-edited project.json gets here (the dialog neither shows nor saves a tunnel for such an
             // engine). Refused, not ignored: a connection that says it goes through a bastion must not quietly go
             // direct.
             throw new ConnectionFailedException(
-                $"'{info.Name}' names an SSH tunnel, which {provider.DisplayName} connections can't use: they reach "
+                $"'{info.Name}' names {TunnelKind(aws)}, which {provider.DisplayName} connections can't use: they reach "
                 + "an HTTPS endpoint, not a host and port. Remove the tunnel from the connection.");
         }
         if (credentials is null)
         {
-            throw new ConnectionFailedException($"'{info.Name}' needs an SSH tunnel, and nothing here can open one.");
+            throw new ConnectionFailedException($"'{info.Name}' needs {TunnelKind(aws)}, and nothing here can open one.");
         }
         var (host, port) = ForwardTarget(provider, info);
-        return await credentials.Ssh.OpenAsync(info, host, port, ct, typedSshSecret);
+        return aws
+            ? await credentials.Aws.OpenAsync(info, host, port, userAsked, ct, ownSession)
+            : await credentials.Ssh.OpenAsync(info, host, port, ct, typedSshSecret);
     }
 
+    private static string TunnelKind(bool aws) => aws ? "an AWS Session Manager tunnel" : "an SSH tunnel";
+
     /// <summary>
-    /// Where the SSH server should forward to: the connection's host and port as the SSH server sees them. A
-    /// port of 0 (SQL Server's "default") is the engine's declared default port, since a forward needs a real
-    /// one. A SQL Server named instance (<c>host\instance</c>) is refused: its port is found through the SQL
-    /// Browser service over UDP, which a TCP forward cannot carry, and the loopback address would drop the
-    /// instance name anyway.
+    /// Where the tunnel should forward to: the connection's host and port as the SSH server — or the AWS bastion
+    /// — sees them. A port of 0 (SQL Server's "default") is the engine's declared default port, since a forward
+    /// needs a real one. A SQL Server named instance (<c>host\instance</c>) is refused: its port is found through
+    /// the SQL Browser service over UDP, which a TCP forward cannot carry, and the loopback address would drop
+    /// the instance name anyway.
     /// </summary>
     internal static (string Host, int Port) ForwardTarget(IDbProvider provider, ConnectionInfo info)
     {
+        var aws = info.AwsTunnel is not null && info.SshTunnel is null;
         var host = info.Host.Trim();
         if (ConnectionEndpoint.IsNamedInstance(host))
         {
             throw new ConnectionFailedException(
-                $"'{info.Name}' names a SQL Server instance ({host}), which can't be reached through an SSH tunnel: "
+                $"'{info.Name}' names a SQL Server instance ({host}), which can't be reached through {TunnelKind(aws)}: "
                 + "its port is looked up through the SQL Browser service. Give the server's host and the instance's port instead.");
         }
         if (info.Port is > 0 and <= 65535)
@@ -149,6 +170,7 @@ internal static class ConnectionFactoryBuilder
         {
             return (host, port);
         }
-        throw new ConnectionFailedException($"'{info.Name}' has no port to forward to through the SSH tunnel.");
+        throw new ConnectionFailedException(
+            $"'{info.Name}' has no port to forward to through the {(aws ? "AWS Session Manager" : "SSH")} tunnel.");
     }
 }

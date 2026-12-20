@@ -26,7 +26,7 @@
         <Button Grid.Column="2" x:Name="TestButton" Content="Test" Click="OnTestClick" Margin="0,0,8,0"
                 MinWidth="58" HorizontalContentAlignment="Center"/>
         <Button Grid.Column="3" Content="Cancel" Click="OnCancelClick" Margin="0,0,8,0" IsCancel="True"/>
-        <Button Grid.Column="4" Content="Save" Click="OnSaveClick" IsDefault="True"/>
+        <Button Grid.Column="4" x:Name="SaveButton" Content="Save" Click="OnSaveClick" IsDefault="True"/>
       </Grid>
 
     </StackPanel>
@@ -248,47 +248,71 @@
 
       <!-- What the connection looks like and what its session computes in: neither restricts anything. The
            Production preset here also switches on the Safety tab's settings (it never switches them off). -->
-      <TabItem Header="SSH" x:Name="SshTab">
+      <!-- How the server is reached: directly, through an SSH server, or through an AWS bastion with Session
+           Manager. One picker, so a connection names at most one of the two — the record must never carry both
+           (a connect naming both is refused). The whole tab leaves with an engine a TCP forward means nothing
+           to (IDbProvider.SupportsTunnel). -->
+      <TabItem Header="Tunnel" x:Name="TunnelTab">
         <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <StackPanel Spacing="8" Margin="0,0,12,0">
-            <CheckBox x:Name="SshEnabledBox" Content="Connect through an SSH tunnel" IsCheckedChanged="OnSshToggled"/>
-            <Grid x:Name="SshFields" ColumnDefinitions="90,*,Auto,70" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" IsEnabled="False">
-              <TextBlock Grid.Row="0" Grid.Column="0" Text="SSH host" VerticalAlignment="Center"/>
-              <TextBox   Grid.Row="0" Grid.Column="1" x:Name="SshHostBox" PlaceholderText="bastion.example.com"/>
-              <TextBlock Grid.Row="0" Grid.Column="2" Text="Port" VerticalAlignment="Center" Margin="8,0,6,0"/>
-              <TextBox   Grid.Row="0" Grid.Column="3" x:Name="SshPortBox" PlaceholderText="22"/>
-
-              <TextBlock Grid.Row="1" Grid.Column="0" Text="SSH user" VerticalAlignment="Center" Margin="0,6,0,0"/>
-              <TextBox   Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshUserBox" Margin="0,6,0,0"/>
-
-              <TextBlock Grid.Row="2" Grid.Column="0" Text="Login with" VerticalAlignment="Center" Margin="0,6,0,0"/>
-              <ComboBox  Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshAuthBox" Margin="0,6,0,0"
-                         HorizontalAlignment="Stretch" SelectionChanged="OnSshAuthChanged">
-                <ComboBoxItem Content="Password"/>
-                <ComboBoxItem Content="Private key"/>
+            <Grid ColumnDefinitions="90,*">
+              <TextBlock Grid.Column="0" Text="Tunnel" VerticalAlignment="Center"/>
+              <!-- Selected in code (InitTunnel), from the connection being edited. -->
+              <ComboBox  Grid.Column="1" x:Name="TunnelKindBox" HorizontalAlignment="Stretch"
+                         SelectionChanged="OnTunnelKindChanged">
+                <ComboBoxItem Content="None"/>
+                <ComboBoxItem Content="SSH"/>
+                <ComboBoxItem Content="AWS Session Manager"/>
               </ComboBox>
-
-              <TextBlock Grid.Row="3" Grid.Column="0" x:Name="SshPasswordLabel" Text="SSH password" VerticalAlignment="Center" Margin="0,6,0,0"/>
-              <TextBox   Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshPasswordBox" PasswordChar="•" Margin="0,6,0,0"/>
-
-              <TextBlock Grid.Row="4" Grid.Column="0" x:Name="SshKeyLabel" Text="Key file" VerticalAlignment="Center" Margin="0,6,0,0"/>
-              <TextBox   Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshKeyBox" Margin="0,6,0,0"
-                         PlaceholderText="empty = ~/.ssh/id_ed25519, id_ecdsa or id_rsa"/>
-
-              <TextBlock Grid.Row="5" Grid.Column="0" x:Name="SshPassphraseLabel" Text="Passphrase" VerticalAlignment="Center" Margin="0,6,0,0"/>
-              <TextBox   Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshPassphraseBox" PasswordChar="•" Margin="0,6,0,0"
-                         PlaceholderText="only if the key is encrypted"/>
             </Grid>
-            <TextBlock TextWrapping="Wrap" Opacity="0.7" FontSize="12" Margin="90,0,0,0"
-                       Text="Host and Port on the Connection tab are the database as the SSH server sees it (often localhost). The SSH password or passphrase is kept in the keychain — or, when the password is set to Prompt each time, in memory only until Bearing closes. ssh-agent and ~/.ssh/config are not used."/>
-            <Grid ColumnDefinitions="90,*,Auto" Margin="0,4,0,0">
-              <TextBlock Grid.Column="0" Text="Host key" VerticalAlignment="Center"/>
-              <SelectableTextBlock Grid.Column="1" x:Name="SshHostKeyText" VerticalAlignment="Center" TextWrapping="Wrap"
-                                   FontSize="12" Opacity="0.8"/>
-              <Button Grid.Column="2" x:Name="SshForgetButton" Content="Forget host key" Click="OnSshForgetClick"
-                      Margin="8,0,0,0" ToolTip.Tip="Trust the next key the SSH server presents (use after it was legitimately changed)"/>
-            </Grid>
-            <TextBlock x:Name="SshProblem" IsVisible="False" TextWrapping="Wrap" FontSize="12"
+
+            <!-- SSH: the fields as they were under the old "Connect through an SSH tunnel" checkbox. -->
+            <StackPanel x:Name="SshGroup" Spacing="8" IsVisible="False">
+              <Grid x:Name="SshFields" ColumnDefinitions="90,*,Auto,70" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto">
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="SSH host" VerticalAlignment="Center"/>
+                <TextBox   Grid.Row="0" Grid.Column="1" x:Name="SshHostBox" PlaceholderText="bastion.example.com"/>
+                <TextBlock Grid.Row="0" Grid.Column="2" Text="Port" VerticalAlignment="Center" Margin="8,0,6,0"/>
+                <TextBox   Grid.Row="0" Grid.Column="3" x:Name="SshPortBox" PlaceholderText="22"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="SSH user" VerticalAlignment="Center" Margin="0,6,0,0"/>
+                <TextBox   Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshUserBox" Margin="0,6,0,0"/>
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="Login with" VerticalAlignment="Center" Margin="0,6,0,0"/>
+                <ComboBox  Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshAuthBox" Margin="0,6,0,0"
+                           HorizontalAlignment="Stretch" SelectionChanged="OnSshAuthChanged">
+                  <ComboBoxItem Content="Password"/>
+                  <ComboBoxItem Content="Private key"/>
+                </ComboBox>
+
+                <TextBlock Grid.Row="3" Grid.Column="0" x:Name="SshPasswordLabel" Text="SSH password" VerticalAlignment="Center" Margin="0,6,0,0"/>
+                <TextBox   Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshPasswordBox" PasswordChar="•" Margin="0,6,0,0"/>
+
+                <TextBlock Grid.Row="4" Grid.Column="0" x:Name="SshKeyLabel" Text="Key file" VerticalAlignment="Center" Margin="0,6,0,0"/>
+                <TextBox   Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshKeyBox" Margin="0,6,0,0"
+                           PlaceholderText="empty = ~/.ssh/id_ed25519, id_ecdsa or id_rsa"/>
+
+                <TextBlock Grid.Row="5" Grid.Column="0" x:Name="SshPassphraseLabel" Text="Passphrase" VerticalAlignment="Center" Margin="0,6,0,0"/>
+                <TextBox   Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SshPassphraseBox" PasswordChar="•" Margin="0,6,0,0"
+                           PlaceholderText="only if the key is encrypted"/>
+              </Grid>
+              <TextBlock TextWrapping="Wrap" Opacity="0.7" FontSize="12" Margin="90,0,0,0"
+                         Text="Host and Port on the Connection tab are the database as the SSH server sees it (often localhost). The SSH password or passphrase is kept in the keychain — or, when the password is set to Prompt each time, in memory only until Bearing closes. ssh-agent and ~/.ssh/config are not used."/>
+              <Grid ColumnDefinitions="90,*,Auto" Margin="0,4,0,0">
+                <TextBlock Grid.Column="0" Text="Host key" VerticalAlignment="Center"/>
+                <SelectableTextBlock Grid.Column="1" x:Name="SshHostKeyText" VerticalAlignment="Center" TextWrapping="Wrap"
+                                     FontSize="12" Opacity="0.8"/>
+                <Button Grid.Column="2" x:Name="SshForgetButton" Content="Forget host key" Click="OnSshForgetClick"
+                        Margin="8,0,0,0" ToolTip.Tip="Trust the next key the SSH server presents (use after it was legitimately changed)"/>
+              </Grid>
+            </StackPanel>
+
+            <!-- AWS Session Manager: its own control (Controls/AwsTunnelFields); the dialog hands it the profile
+                 and region suggestions and reads the record it builds. -->
+            <controls:AwsTunnelFields x:Name="AwsFields" IsVisible="False"/>
+
+            <!-- What the chosen tunnel is missing (SshTunnelForm.Problem / AwsTunnelForm.Problem). Save refuses
+                 while there is one. -->
+            <TextBlock x:Name="TunnelProblem" IsVisible="False" TextWrapping="Wrap" FontSize="12"
                        Foreground="{DynamicResource Warn.Amber}" Margin="90,0,0,0"/>
           </StackPanel>
         </ScrollViewer>

@@ -140,7 +140,7 @@ public sealed class SearchProvider : IDbProvider
 
     /// <summary>True: the server is a host and port to forward to. The factory dials the tunnel's loopback end
     /// while still naming the real host — see <see cref="CreateConnectionFactory(ConnectionInfo, string?, TunnelEndpoint)"/>.</summary>
-    public bool SupportsSshTunnel => true;
+    public bool SupportsTunnel => true;
 
     /// <summary>False: Bearing has no read of the servers' running tasks to show or cancel.</summary>
     public bool SupportsServerActivity => false;

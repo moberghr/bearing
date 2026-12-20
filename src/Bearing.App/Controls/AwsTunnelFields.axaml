@@ -1,0 +1,35 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Bearing.App.Controls.AwsTunnelFields">
+  <!-- The connection dialog's AWS Session Manager fields (Tunnel tab). Boxes only: what they build and what is
+       missing is Connections/AwsTunnelForm's, and the suggestions are handed in by the dialog — this control
+       reads no file. Names carry the Aws prefix because the dialog's provider-declared rows are found by
+       {Key}Box too (OpenSearch has a RegionBox of its own). The 90px label column is the dialog's, so these
+       boxes line up under its Tunnel picker. -->
+  <StackPanel Spacing="8">
+    <Grid ColumnDefinitions="90,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+      <TextBlock Grid.Row="0" Grid.Column="0" Text="AWS profile" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      <!-- Editable: the list is the config file's profiles, and a profile that lives only in the credentials
+           file is not in it (§1.9c) but is still typeable. -->
+      <ComboBox  Grid.Row="0" Grid.Column="1" x:Name="AwsProfileBox" IsEditable="True" HorizontalAlignment="Stretch"/>
+
+      <TextBlock Grid.Row="1" Grid.Column="0" Text="Region" VerticalAlignment="Center" Margin="0,6,0,0" TextWrapping="Wrap"/>
+      <ComboBox  Grid.Row="1" Grid.Column="1" x:Name="AwsRegionBox" IsEditable="True" HorizontalAlignment="Stretch"
+                 Margin="0,6,0,0" PlaceholderText="optional"/>
+
+      <!-- The bastion is named by two of its tags, so the two rows sit under one heading and are labelled by
+           the tag: "Name" here is the instance's Name tag, not the connection's name. -->
+      <TextBlock Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Text="Bastion instance, found by its tags"
+                 Opacity="0.8" Margin="0,10,0,0" TextWrapping="Wrap"/>
+
+      <TextBlock Grid.Row="3" Grid.Column="0" Text="Name" VerticalAlignment="Center" Margin="0,6,0,0" TextWrapping="Wrap"/>
+      <TextBox   Grid.Row="3" Grid.Column="1" x:Name="AwsBastionNameBox" Margin="0,6,0,0"/>
+
+      <TextBlock Grid.Row="4" Grid.Column="0" Text="Environment" VerticalAlignment="Center" Margin="0,6,0,0" TextWrapping="Wrap"/>
+      <!-- A placeholder, not a suggestion: nothing is known about the account's tags. -->
+      <TextBox   Grid.Row="4" Grid.Column="1" x:Name="AwsBastionEnvironmentBox" Margin="0,6,0,0" PlaceholderText="prod"/>
+    </Grid>
+    <!-- Text is AwsTunnelForm.Note, set in code so there is one copy of the sentence. -->
+    <TextBlock x:Name="AwsTunnelNote" TextWrapping="Wrap" Opacity="0.7" FontSize="12" Margin="90,0,0,0"/>
+  </StackPanel>
+</UserControl>

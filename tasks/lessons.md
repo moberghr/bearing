@@ -118,3 +118,32 @@ Reusable corrections and gotchas captured during work.
 - **What happened:** a test of "awaited, not fire-and-forget" passed against a fire-and-forget implementation,
   because the fake answered with a completed task. **Rule:** a fake that proves waiting holds a gate, and the test
   asserts "not complete" before opening it. **When:** any test whose claim is that something is awaited.
+
+## 2026-12-20 — AWS Session Manager tunnel (second tunnel kind)
+
+- **What happened:** the spec assumed, from another tool's source, that a failed `aws ssm start-session` exits
+  non-zero before its ready line with the cause on stderr. The probe run before any code showed a host the bastion
+  cannot resolve prints the ready line first, then the cause on **stdout**, and exits **0** — and that stderr always
+  ends with a plugin version warning. It cost one gate re-open and no rework, because nothing was built yet.
+  **Rule:** when a feature drives an external CLI, probe its *failure* shapes before the spec is sealed — which
+  stream, which exit code, before or after the "ready" line — not only the happy path; a ready marker is a line the
+  tool printed, not proof it is ready. **When:** any spec whose readiness or error handling rests on another
+  program's output.
+- **What happened:** the plan told the probe to write its results into the plan file, and the plan was sealed at
+  approval; writing them there would have made the approval stale. **Rule:** measured results go in a sibling file
+  the plan points to, never into a sealed spec or plan. **When:** a plan with a measure-first step.
+- **What happened:** the checkpoint note recorded the user's real AWS profile and bastion names for the live test,
+  and an implementer agent that read it used them as fixture values in five test files; a reviewer caught it before
+  anything was committed. **Rule:** values a user gives for a live run stay in environment variables and the
+  scratchpad — not in checkpoint notes — and every implementer brief says to use neutral fixture names.
+  **When:** a run that mixes live values with delegated implementation.
+- **What happened:** on this Windows host `./build/test-ssh.sh` failed under Git Bash: `docker exec … /config/…`
+  was rewritten to a Windows path, the bastion stayed unconfigured and three live SSH tests were red at the
+  baseline. **Rule:** run the `build/test-*.sh` container scripts with `MSYS_NO_PATHCONV=1` on Windows, and read a
+  red live test at the baseline as an environment question first. **When:** starting test containers from Git Bash.
+- **What happened:** an identity check that timed out was read as "AWS refused the identity", which would have
+  opened a browser login and started a cooldown for someone who was merely offline; and "CLI not found" was said for
+  a CLI that exists but would not start. Both passed every test and were found by the silent-failure review.
+  **Rule:** when a typed result has a "could not tell" member (timed out, could not run), every consumer decides
+  that member explicitly — it never falls into the branch for a real answer — and a sentence names only what was
+  checked. **When:** mapping an external call's outcomes onto a decision.

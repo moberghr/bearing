@@ -1,0 +1,76 @@
+using System;
+using Bearing.Core.Data;
+using Bearing.Sessions;
+
+namespace Bearing.App.Connections;
+
+/// <summary>
+/// The connection dialog's AWS Session Manager fields as pure logic (§2.5): typed text in,
+/// <see cref="AwsTunnel"/> out, and what stops it from being saved. Nothing here connects, starts a process or
+/// reads a file — how the session is opened is <c>Bearing.Sessions.AwsTunnels</c>' (§2.6).
+/// </summary>
+public static class AwsTunnelForm
+{
+    /// <summary>
+    /// The note under the fields. One copy, here, so the sentence the dialog shows is the one the tests read.
+    /// It says what Bearing does and what it needs; the login sentence names the condition that is checked (the
+    /// profile has SSO settings) and never promises a login for a profile with stored keys, which gets none.
+    /// </summary>
+    public const string Note =
+        "Host and Port on the Connection tab are the server as the bastion sees it. Bearing finds the running "
+        + "bastion instance by its Name tag — and its Environment tag, when one is given — and opens a Session "
+        + "Manager port-forwarding session through it. With no Region, the AWS CLI uses the profile's own. "
+        + "Needs AWS CLI v2 and the Session Manager plugin. When the AWS login has expired and the profile has "
+        + "SSO settings, Bearing runs `aws sso login`, which opens the browser; a profile with stored keys is "
+        + "never sent to a login. Verify Full through a tunnel checks 127.0.0.1 on PostgreSQL, SQL Server and MySQL.";
+
+    /// <summary>The tunnel the boxes describe: every value trimmed, a blank Region or Environment tag left out
+    /// (null — the CLI resolves the region; the bastion is found by its Name tag alone). A blank Profile or
+    /// Name tag is built as blank, not refused: <see cref="Problem"/> says what is missing.</summary>
+    public static AwsTunnel Build(string? profile, string? region, string? bastionName, string? bastionEnvironment)
+        => new()
+        {
+            Profile = (profile ?? "").Trim(),
+            Region = AwsTunnel.Optional(region),
+            BastionName = (bastionName ?? "").Trim(),
+            BastionEnvironment = AwsTunnel.Optional(bastionEnvironment),
+        };
+
+    /// <summary>What the chosen AWS tunnel is missing, or null when it can be saved — and null for no AWS tunnel
+    /// at all. <paramref name="databaseHost"/> is the Connection tab's host: a SQL Server named instance
+    /// (<c>host\instance</c>) can't be reached through a port forward
+    /// (<see cref="ConnectionEndpoint.IsNamedInstance"/>). Save refuses while there is one.</summary>
+    public static string? Problem(AwsTunnel? tunnel, string? databaseHost = null)
+        => tunnel is null ? null
+           : string.IsNullOrWhiteSpace(tunnel.Profile) ? "AWS profile is required."
+           : string.IsNullOrWhiteSpace(tunnel.BastionName) ? "Bastion Name tag is required."
+           : ConnectionEndpoint.IsNamedInstance(databaseHost)
+               ? "A SQL Server named instance can't be reached through an AWS Session Manager tunnel — use the server's host and the instance's port."
+           : null;
+
+    /// <summary>
+    /// What a change of profile writes into the Region box, or null to leave the box alone.
+    /// <para>
+    /// The box is the control's to write only while it is blank or still holds what an earlier profile put there
+    /// (<paramref name="lastFill"/>): then it takes the new profile's region, or goes blank when that profile
+    /// sets none — so typing on from <c>dev</c> to <c>dev-eu</c> does not leave <c>dev</c>'s region behind. A
+    /// region the user typed, or one loaded with a saved connection, is never overwritten.
+    /// </para>
+    /// </summary>
+    /// <param name="region">The Region box as it is now.</param>
+    /// <param name="lastFill">What the last profile change wrote there, or null when it wrote nothing.</param>
+    /// <param name="profileRegion">The region the config file gives the profile now in the Profile box, or null
+    /// when the profile is not listed or sets none.</param>
+    public static string? RegionFill(string? region, string? lastFill, string? profileRegion)
+    {
+        var current = (region ?? "").Trim();
+        var ours = current.Length == 0 || string.Equals(current, lastFill, StringComparison.Ordinal);
+        if (!ours)
+        {
+            return null;
+        }
+        var fill = AwsTunnel.Optional(profileRegion) ?? "";
+
+        return string.Equals(fill, current, StringComparison.Ordinal) ? null : fill;
+    }
+}

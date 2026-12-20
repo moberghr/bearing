@@ -16,6 +16,7 @@ using Bearing.App.Connections;
 using Bearing.App.Services;
 using Bearing.Core.Data;
 using Bearing.Data;
+using Bearing.Data.DynamoDb;
 using Bearing.Sessions;
 
 namespace Bearing.App.Views;
@@ -62,6 +63,11 @@ public partial class ConnectionDialog : Window
     /// <summary>What Browse Azure lists from, or null to hide the button (tests, the designer).</summary>
     private readonly IAzureCatalog? _azure;
 
+    /// <summary>The AWS profiles the Tunnel tab's AWS fields suggest — the AWS <b>config</b> file's, never the
+    /// credentials file's (§1.9c). A function, called only once the AWS fields are shown: a dialog that never
+    /// shows them reads no file, and a test hands in its own list.</summary>
+    private readonly Func<IReadOnlyList<AwsConfigProfile>> _awsProfiles;
+
     /// <summary>The form's state for the currently selected engine. Replaced (not mutated) on a provider
     /// switch — <see cref="ConnectionFieldModel.SwitchTo"/> is what carries typed values across.</summary>
     private ConnectionFieldModel _model;
@@ -106,7 +112,8 @@ public partial class ConnectionDialog : Window
         SecretStoragePosture? storage = null,
         IProviderRegistry? providers = null,
         IAzureCatalog? azure = null,
-        string? existingSshSecret = null)
+        string? existingSshSecret = null,
+        Func<IReadOnlyList<AwsConfigProfile>>? awsProfiles = null)
     {
         InitializeComponent();
         Opened += (_, _) => FitToScreen();
@@ -121,6 +128,7 @@ public partial class ConnectionDialog : Window
         _id = existing?.Id ?? Guid.NewGuid();
         _storage = storage ?? SecretStoragePosture.Keychain;
         _azure = azure;
+        _awsProfiles = awsProfiles ?? AwsConfigProfiles.ReadDefault;
         // The designer and the no-argument path get the default registry; every real caller passes the
         // app's own, so the picker lists exactly the engines this build composed.
         _providers = (providers ?? new ProviderRegistry()).All.ToList();
@@ -161,7 +169,7 @@ public partial class ConnectionDialog : Window
         }
 
         _existingSshSecret = existingSshSecret;
-        InitSsh(existing?.SshTunnel, existingSshSecret);
+        InitTunnel(existing, existingSshSecret);
         RenderFields();
         // Resolve rather than read the field: a project written before the field existed, or a DBeaver
         // import, still carries the mode in the options bag (#23). A new connection's default is computed
@@ -220,7 +228,7 @@ public partial class ConnectionDialog : Window
     private void UpdateEngineRows()
     {
         TlsGroup.IsVisible = _model.SupportsTlsModes;
-        SshTab.IsVisible = _model.SupportsSshTunnel;
+        TunnelTab.IsVisible = _model.SupportsTunnel;
         ManualCommitBox.IsVisible = _model.SupportsManualCommit;
         ScanGroup.IsVisible = _model.AsksFullScanQuestion;
         ScanNote.Text = ScanGuard.Boundary;
@@ -861,11 +869,45 @@ public partial class ConnectionDialog : Window
         // quietly discard it on every save.
         Folder = _existing?.Folder,
         // Not saved for an engine that cannot be tunnelled, like Tls above: the record must not name a route nothing
-        // on this engine takes.
-        SshTunnel = _model.SupportsSshTunnel ? BuildSshTunnel() : null,
+        // on this engine takes. The picker holds one choice, so at most one of the two is ever built.
+        SshTunnel = _model.SupportsTunnel ? BuildSshTunnel() : null,
+        AwsTunnel = _model.SupportsTunnel ? BuildAwsTunnel() : null,
     };
 
-    // ---- SSH tab ---------------------------------------------------------------------------------
+    // ---- Tunnel tab ------------------------------------------------------------------------------
+
+    /// <summary>The picker's three entries, in <c>TunnelKindBox</c> order.</summary>
+    private const int TunnelNone = 0;
+
+    private const int TunnelSsh = 1;
+
+    private const int TunnelAws = 2;
+
+    /// <summary>Whether the AWS fields have been handed their suggestions — once, the first time they are shown.</summary>
+    private bool _awsSuggestionsOffered;
+
+    /// <summary>Fill both groups from the connection being edited and put the picker on the tunnel it has. A
+    /// record naming both (only a hand-edited project can) opens on SSH; saving it keeps the one shown.</summary>
+    private void InitTunnel(ConnectionInfo? existing, string? sshSecret)
+    {
+        InitSsh(existing?.SshTunnel, sshSecret);
+        AwsFields.Load(existing?.AwsTunnel);
+        AwsFields.Changed += (_, _) => UpdateTunnel();
+        TunnelKindBox.SelectedIndex = existing?.SshTunnel is not null ? TunnelSsh
+            : existing?.AwsTunnel is not null ? TunnelAws
+            : TunnelNone;
+        UpdateTunnel();
+    }
+
+    private void OnTunnelKindChanged(object? sender, SelectionChangedEventArgs e) => UpdateTunnel();
+
+    /// <summary>The AWS tunnel the fields describe, or null unless the picker is on AWS Session Manager.</summary>
+    private AwsTunnel? BuildAwsTunnel() => TunnelKindBox.SelectedIndex == TunnelAws ? AwsFields.Tunnel : null;
+
+    /// <summary>What the chosen tunnel is missing, or null. At most one of the two is built, so at most one
+    /// of them has anything to say.</summary>
+    private string? TunnelProblemNow()
+        => SshTunnelForm.Problem(BuildSshTunnel(), HostValue()) ?? AwsTunnelForm.Problem(BuildAwsTunnel(), HostValue());
 
     /// <summary>Set by Forget host key: the saved pin is dropped so the next connect pins whatever it sees.</summary>
     private bool _forgetHostKey;
@@ -881,20 +923,19 @@ public partial class ConnectionDialog : Window
         {
             SshPasswordBox.Text = secret ?? "";
         }
-        SshEnabledBox.IsChecked = ssh is not null;
         SshHostBox.Text = ssh?.Host ?? "";
         SshPortBox.Text = ssh is null || ssh.Port == SshTunnelForm.DefaultPort ? "" : ssh.Port.ToString(CultureInfo.InvariantCulture);
         SshUserBox.Text = ssh?.User ?? "";
         SshKeyBox.Text = ssh?.PrivateKeyPath ?? "";
         foreach (var box in new[] { SshHostBox, SshPortBox, SshUserBox })
         {
-            box.TextChanged += (_, _) => UpdateSsh();
+            box.TextChanged += (_, _) => UpdateTunnel();
         }
-        UpdateSsh();
     }
 
+    /// <summary>The SSH tunnel the fields describe, or null unless the picker is on SSH.</summary>
     private SshTunnel? BuildSshTunnel()
-        => SshTunnelForm.Build(SshEnabledBox.IsChecked == true, SshHostBox.Text, SshPortBox.Text, SshUserBox.Text,
+        => SshTunnelForm.Build(TunnelKindBox.SelectedIndex == TunnelSsh, SshHostBox.Text, SshPortBox.Text, SshUserBox.Text,
             SelectedSshAuth(), SshKeyBox.Text, _existing?.SshTunnel, _forgetHostKey);
 
     private SshAuthKind SelectedSshAuth() => SshAuthBox.SelectedIndex == 1 ? SshAuthKind.PrivateKey : SshAuthKind.Password;
@@ -902,20 +943,27 @@ public partial class ConnectionDialog : Window
     private string SshSecretToStore()
         => SshTunnelForm.SecretToStore(BuildSshTunnel(), SshPasswordBox.Text, SshPassphraseBox.Text);
 
-    private void OnSshAuthChanged(object? sender, SelectionChangedEventArgs e) => UpdateSsh();
-
-    private void OnSshToggled(object? sender, RoutedEventArgs e) => UpdateSsh();
+    private void OnSshAuthChanged(object? sender, SelectionChangedEventArgs e) => UpdateTunnel();
 
     private void OnSshForgetClick(object? sender, RoutedEventArgs e)
     {
         _forgetHostKey = true;
-        UpdateSsh();
+        UpdateTunnel();
     }
 
-    private void UpdateSsh()
+    /// <summary>Show the chosen tunnel's fields — SSH's, AWS Session Manager's, or neither — and what it is
+    /// missing.</summary>
+    private void UpdateTunnel()
     {
-        var on = SshEnabledBox.IsChecked == true;
-        SshFields.IsEnabled = on;
+        var on = TunnelKindBox.SelectedIndex == TunnelSsh;
+        var aws = TunnelKindBox.SelectedIndex == TunnelAws;
+        SshGroup.IsVisible = on;
+        AwsFields.IsVisible = aws;
+        if (aws && !_awsSuggestionsOffered)
+        {
+            _awsSuggestionsOffered = true;
+            AwsFields.SetSuggestions(_awsProfiles(), AwsRegions.All);
+        }
         var key = SelectedSshAuth() == SshAuthKind.PrivateKey;
         SshPasswordLabel.IsVisible = SshPasswordBox.IsVisible = !key;
         SshKeyLabel.IsVisible = SshKeyBox.IsVisible = key;
@@ -924,13 +972,13 @@ public partial class ConnectionDialog : Window
         var pin = tunnel?.HostKeyFingerprint;
         SshHostKeyText.Text = !on ? "" : pin ?? "Not seen yet — pinned on first connect.";
         SshForgetButton.IsEnabled = pin is not null;
-        ShowSshProblem(SshTunnelForm.Problem(tunnel, HostValue()));
+        ShowTunnelProblem(TunnelProblemNow());
     }
 
-    private void ShowSshProblem(string? problem)
+    private void ShowTunnelProblem(string? problem)
     {
-        SshProblem.Text = problem ?? "";
-        SshProblem.IsVisible = problem is not null;
+        TunnelProblem.Text = problem ?? "";
+        TunnelProblem.IsVisible = problem is not null;
     }
 
     /// <summary>The password to persist: the typed value for a stored-password connection, or empty for
@@ -1038,18 +1086,19 @@ public partial class ConnectionDialog : Window
            && a.Options.Count == b.Options.Count
            && a.Options.All(o => b.Options.TryGetValue(o.Key, out var value) && value == o.Value);
 
-    /// <summary>Unlike the Connection tab's advisory hints (<see cref="RefreshValidation"/>), a ticked SSH tab
-    /// that can't connect is a gate: no saved connection predates the tab, and a tunnel with no host would be
-    /// saved as one the tree shows as a direct connection.</summary>
+    /// <summary>Unlike the Connection tab's advisory hints (<see cref="RefreshValidation"/>), a chosen tunnel
+    /// that can't connect is a gate: no saved connection predates the tab, and a tunnel with no host — or no
+    /// bastion — would be saved as one the tree shows as a direct connection. Not for an engine that takes no
+    /// tunnel: its tab is hidden and nothing on it is saved, so it must not stand in the way of a save.</summary>
     private void OnSaveClick(object? sender, RoutedEventArgs e)
     {
-        var tunnel = _model.SupportsSshTunnel ? BuildSshTunnel() : null;
-        if (SshTunnelForm.Problem(tunnel, HostValue()) is { } problem)
+        if (_model.SupportsTunnel && TunnelProblemNow() is { } problem)
         {
-            ShowSshProblem(problem);
-            SshTab.IsSelected = true;
+            ShowTunnelProblem(problem);
+            TunnelTab.IsSelected = true;
             return;
         }
+        var tunnel = _model.SupportsTunnel ? BuildSshTunnel() : null;
         Close(new ConnectionDialogResult(BuildConnection(), SecretToStore(), Delete: false,
             SshTunnelForm.SecretToSave(tunnel, _existing?.SshTunnel, _existingSshSecret,
                 SshPasswordBox.Text, SshPassphraseBox.Text), _forgetHostKey));
