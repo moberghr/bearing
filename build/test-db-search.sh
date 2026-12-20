@@ -5,18 +5,23 @@
 # test-db-dynamodb.sh (DynamoDB Local). One implementation serves both engines, so both are started: a suite
 # that only ever ran against one of them would be proving half of what the provider claims.
 #
-#   ./build/test-db-search.sh          start all three (idempotent)
+#   ./build/test-db-search.sh          start all four (idempotent)
 #   ./build/test-db-search.sh status    what is running
-#   ./build/test-db-search.sh stop      remove the three containers
+#   ./build/test-db-search.sh stop      remove the four containers
 #
 #   bearing-elasticsearch-test         security off, plain HTTP          127.0.0.1:19200
 #   bearing-opensearch-test            security plugin off, plain HTTP   127.0.0.1:19201
 #   bearing-elasticsearch-secure-test  security on, user `elastic`       127.0.0.1:19202
+#   bearing-elasticsearch6-test        Elasticsearch 6.8, security off   127.0.0.1:19203
 #
 # The secured node runs with the image's own security auto-configuration (measured 2026-11-21 on 9.5.6): it
 # serves HTTPS with a certificate the node generated for itself on first start, signed by a CA it also made —
 # no machine trusts it, so a client needs TLS mode Require (any certificate) and Verify Full refuses it. The
 # `elastic` user's password is fixed for the tests (BEARING_TEST_ELASTICSEARCH_SECURE_PASSWORD).
+#
+# The 6.8 node is the oldest Elasticsearch Bearing works with (issue #209): there SQL lives under /_xpack/sql,
+# _cat/indices refuses expand_wildcards and a mapping nests a type level unless asked not to — measured on
+# 2026-12-20 against this image. It is the default build (X-Pack SQL included), with security off.
 #
 # None listens on 9200: a developer machine is likely to have a cluster there already, and these suites create
 # and delete their own indices, aliases, data streams and API keys. Every test makes its own uniquely named
@@ -40,6 +45,10 @@ OS_IMAGE="${BEARING_TEST_OPENSEARCH_IMAGE:-opensearchproject/opensearch:3.10.0}"
 SECURE_NAME="${BEARING_TEST_ELASTICSEARCH_SECURE_CONTAINER:-bearing-elasticsearch-secure-test}"
 SECURE_PORT="${BEARING_TEST_ELASTICSEARCH_SECURE_PORT:-19202}"
 SECURE_PASSWORD="${BEARING_TEST_ELASTICSEARCH_SECURE_PASSWORD:-Bearing-Test-1}"
+
+ES6_NAME="${BEARING_TEST_ELASTICSEARCH6_CONTAINER:-bearing-elasticsearch6-test}"
+ES6_PORT="${BEARING_TEST_ELASTICSEARCH6_PORT:-19203}"
+ES6_IMAGE="${BEARING_TEST_ELASTICSEARCH6_IMAGE:-docker.elastic.co/elasticsearch/elasticsearch:6.8.23}"
 
 WAIT_SECONDS=180
 
@@ -143,6 +152,13 @@ start() {
     -e cluster.routing.allocation.disk.threshold_enabled=false \
     -e "ES_JAVA_OPTS=-Xms512m -Xmx512m"
 
+  # The default build of 6.8 has security off unless configured, so nothing needs switching off.
+  start_one "$ES6_NAME" "$ES6_PORT" "$ES6_IMAGE" "http://127.0.0.1:$ES6_PORT" BEARING_TEST_ELASTICSEARCH6_PORT -- \
+    -p "127.0.0.1:$ES6_PORT:9200" \
+    -e discovery.type=single-node \
+    -e cluster.routing.allocation.disk.threshold_enabled=false \
+    -e "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+
   status
 }
 
@@ -173,26 +189,32 @@ status() {
   else
     say "  $SECURE_NAME  not running"; any_down=1
   fi
+  if running "$ES6_NAME"; then
+    say "  $ES6_NAME        http://localhost:$ES6_PORT   security off  $(version_of "http://127.0.0.1:$ES6_PORT" || true)"
+  else
+    say "  $ES6_NAME        not running"; any_down=1
+  fi
   say ""
 
   if [ "$any_down" = 1 ]; then
     say "  Start them with: ./build/test-db-search.sh"
     exit 1
   fi
-  if [ "$ES_PORT" = "19200" ] && [ "$OS_PORT" = "19201" ] && [ "$SECURE_PORT" = "19202" ]; then
+  if [ "$ES_PORT" = "19200" ] && [ "$OS_PORT" = "19201" ] && [ "$SECURE_PORT" = "19202" ] && [ "$ES6_PORT" = "19203" ]; then
     say "  \`dotnet test\` needs no environment variables — these are SearchTestServer's defaults."
   else
     say "  These are NOT the default endpoints, so the suites need to be told:"
     say ""
     say "      BEARING_TEST_ELASTICSEARCH_ENDPOINT=http://localhost:$ES_PORT \\"
     say "      BEARING_TEST_OPENSEARCH_ENDPOINT=http://localhost:$OS_PORT \\"
+    say "      BEARING_TEST_ELASTICSEARCH6_ENDPOINT=http://localhost:$ES6_PORT \\"
     say "      BEARING_TEST_ELASTICSEARCH_SECURE_ENDPOINT=https://localhost:$SECURE_PORT dotnet test"
   fi
 }
 
 stop() {
   need_docker
-  for name in "$ES_NAME" "$OS_NAME" "$SECURE_NAME"; do
+  for name in "$ES_NAME" "$OS_NAME" "$SECURE_NAME" "$ES6_NAME"; do
     if exists "$name"; then
       say "Removing ${name}…"
       docker rm -f "$name" >/dev/null

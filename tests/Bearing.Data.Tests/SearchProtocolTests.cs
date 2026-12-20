@@ -87,6 +87,25 @@ public class SearchProtocolTests
         AssertBody(SearchProtocol.ContinuationBody(endpoint, "d:eyJhIjoxfQ"), ("cursor", "d:eyJhIjoxfQ"));
     }
 
+    /// <summary>#209, measured on 6.8.23: SQL, its cursor and its close all live under <c>/_xpack/sql</c> there, with
+    /// the same bodies; 7.0 and later (and an unknown server) use <c>/_sql</c>; OpenSearch is never moved.</summary>
+    [Theory]
+    [InlineData(nameof(SearchEngine.Elasticsearch), "6.8.23", "/_xpack/sql?format=json", "/_xpack/sql/close")]
+    [InlineData(nameof(SearchEngine.Elasticsearch), "7.0.0", "/_sql?format=json", "/_sql/close")]
+    [InlineData(nameof(SearchEngine.Elasticsearch), null, "/_sql?format=json", "/_sql/close")]
+    [InlineData(nameof(SearchEngine.OpenSearch), "6.8.23", "/_plugins/_sql?format=jdbc", "/_plugins/_sql/close")]
+    public void The_sql_endpoint_follows_the_reported_version(string engineName, string? number, string path, string close)
+    {
+        var server = number is null ? SearchServer.Unknown : new SearchServer(Version.Parse(number), "default");
+
+        var endpoint = SearchProtocol.EndpointFor(Enum.Parse<SearchEngine>(engineName), SearchLanguage.Sql, server);
+
+        Assert.Equal(path, endpoint.Path);
+        Assert.Equal(close, SearchProtocol.ClosePath(endpoint));
+        Assert.True(endpoint.Pages);
+        Assert.Equal("SQL", endpoint.LanguageName);
+    }
+
     [Fact]
     public void A_piped_language_has_no_cursor_to_close()
     {

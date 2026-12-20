@@ -206,8 +206,12 @@ holds before selecting `*` or an options bag.
   (the dialog's Test hands over the password box whatever the kind): Basic; `Authorization: ApiKey <secret>` with no
   user (Elasticsearch, Authentication "API key"); no header when user and secret are both blank (`SearchAuthMethod.None`,
   so a 401 says the connection has no user or password, not that credentials were refused); `AwsProfile` is
-  never Basic or ApiKey. The API key and the password live in `ISecretStore` like any password (§1.1). 401 is
-  `Authentication`; 403 is a privilege. A saved change to how a pool signs in — the credential kind, Elasticsearch's
+  never Basic or ApiKey. The API key and the password live in `ISecretStore` like any password (§1.1). **A 401 with a
+  `WWW-Authenticate` challenge is `Authentication`** (Elasticsearch sends one on every sign-in failure, measured on
+  9.5.6); **a 401 without one did not ask for sign-in** (AWS refusing a path, #209): the server's scrubbed reason
+  (`SearchErrors.NoChallengeError`, a top-level `Message` read too), code `HTTP 401`, `Unknown` — so no password
+  prompt (`AuthRetry`). A server configured to send no challenge therefore gets that sentence, and no re-prompt,
+  for a wrong password too (known consequence). 403 is a privilege. A saved change to how a pool signs in — the credential kind, Elasticsearch's
   Authentication, OpenSearch's Region (`ProviderTraits.PoolOptions`) — fails the App's `SamePool` and evicts the live
   pool (tree and schema kept); the other engines' `SamePool` is unchanged. Error text goes through `SearchErrors.Scrub` (`Authorization` values,
   tokens, `api_key=`/`password=`, URL user-info, SigV4 `Credential=`/`Signature=`, then DynamoDB's scrub).

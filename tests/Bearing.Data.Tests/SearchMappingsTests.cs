@@ -177,6 +177,29 @@ public class SearchMappingsTests
             merged.Select(f => (f.Path, f.Type)));
     }
 
+    /// <summary>#209: the 6.8 shape as measured — a type level between <c>mappings</c> and <c>properties</c> — is an
+    /// error, never an index with no columns.</summary>
+    [Theory]
+    [InlineData("""{"_doc":{"properties":{"n":{"type":"long"}}}}""")]
+    [InlineData("""{"doc":{"dynamic":"strict","properties":{"n":{"type":"long"}}}}""")]
+    public void A_mapping_with_a_type_level_is_refused_not_read_as_empty(string mappings)
+    {
+        using var document = JsonDocument.Parse(mappings);
+
+        Assert.Throws<JsonException>(() => SearchMappings.Fields(document.RootElement));
+    }
+
+    [Theory]
+    [InlineData("""{}""")]
+    [InlineData("""{"dynamic":"strict","_source":{"enabled":false}}""")]
+    [InlineData("""{"_meta":{"properties":{"owner":"team-a"}}}""")]
+    public void A_typeless_mapping_without_properties_has_no_fields(string mappings)
+    {
+        using var document = JsonDocument.Parse(mappings);
+
+        Assert.Empty(SearchMappings.Fields(document.RootElement));
+    }
+
     private static IReadOnlyList<SearchField> Flatten(string properties)
     {
         using var document = JsonDocument.Parse(properties);
