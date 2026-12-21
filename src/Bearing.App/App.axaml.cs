@@ -128,6 +128,10 @@ public partial class App : Application
             // Which saved passwords have logged in on this machine (ids and dates, never a secret). A demo session
             // keeps its own inside its temp directory, like every other store it has (§9.7).
             var verifiedLogins = _demo?.VerifiedLogins ?? new FileVerifiedLogins();
+            // When an automatic `aws sso login` last failed, per AWS profile (names and times, never a secret) —
+            // the file the `bearing` command honours too, so neither host opens a browser tab the other was just
+            // refused. A demo session keeps its own inside its temp directory (§9.7).
+            IAwsLoginCooldown awsLoginCooldown = _demo?.AwsLoginCooldown ?? new FileAwsLoginCooldown();
 
             var vm = new ShellViewModel(providers, projectStore, sessionStore, queryLog, recentProjects,
                 dialogs: new Views.DialogService(),
@@ -140,6 +144,11 @@ public partial class App : Application
             settings.SaveFailed = message => vm.StatusText = message;
             // So is the verified-logins record: it is written from the connect path, off the UI thread.
             verifiedLogins.WriteFailed = message => Dispatcher.UIThread.Post(() => vm.StatusText = message);
+            // AWS Session Manager tunnels: where failed-login stamps are kept, and where "AWS login needed … continue
+            // in the browser tab" is said. The notice comes from the connecting thread, so it is posted like the
+            // line above. LoginOutput stays unset: `aws sso login`'s own lines are for the command's stderr.
+            vm.Context.Credentials.Aws.Cooldown = awsLoginCooldown;
+            vm.Context.Credentials.Aws.Notice = message => Dispatcher.UIThread.Post(() => vm.StatusText = message);
             LogStartup("vm created");
             var window = new MainWindow { DataContext = vm };
 

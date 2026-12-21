@@ -147,7 +147,9 @@ public class SearchProviderTests
         Assert.True(provider.SupportsPasswordCredentials);
         Assert.False(provider.SupportsManualCommit);
         Assert.True(provider.SupportsTlsModes);
-        Assert.True(provider.SupportsSshTunnel);
+        Assert.True(provider.SupportsTunnel);
+        // The tunnel factory keeps the real host, so Host can never be a tag that is looked up.
+        Assert.True(provider.TunnelUsesHostName);
         Assert.False(provider.SupportsServerActivity);
     }
 

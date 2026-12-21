@@ -99,7 +99,7 @@ public sealed class DynamoDbProvider : IDbProvider
 
     /// <summary>False: an SSH forward needs a host and port, and this engine has a region and an HTTPS endpoint.
     /// Rewriting the region to a tunnel's loopback end would build a client for a region named "127.0.0.1".</summary>
-    public bool SupportsSshTunnel => false;
+    public bool SupportsTunnel => false;
 
     /// <summary>False: DynamoDB has no view of other clients' requests to show or cancel.</summary>
     public bool SupportsServerActivity => false;

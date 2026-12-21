@@ -242,6 +242,118 @@ public class WorkspacePersistenceTests : IDisposable
         Assert.True(new ConnectionInfo { Id = Guid.NewGuid(), Name = "n", ProviderId = "postgres" }.ConfirmFullScans);
     }
 
+    /// <summary>
+    /// The AWS Session Manager tunnel travels in <c>project.json</c> — all four values, the optional ones as
+    /// they were left — and a project that never had one opens with none: an older project must not gain a
+    /// route it never named.
+    /// </summary>
+    [Fact]
+    public async Task AwsTunnel_round_trips_and_is_null_for_a_project_without_one()
+    {
+        var dir = Path.Combine(_root, "awsproj");
+        var store = new JsonProjectStore();
+        var created = await store.CreateAsync(dir, "Aws", CancellationToken.None);
+        var full = new AwsTunnel
+        {
+            Profile = "prod-admin",
+            Region = "eu-west-1",
+            BastionName = "db-bastion",
+            BastionEnvironment = "prod",
+        };
+        var minimal = new AwsTunnel { Profile = "dev", BastionName = "dev-bastion" };
+        var lookedUp = new AwsTunnel { Profile = "dev", BastionName = "dev-bastion", HostIsNameTag = true };
+        created.Manifest.Connections.Add(new ConnectionInfo
+        {
+            Id = Guid.NewGuid(),
+            Name = "looked up",
+            ProviderId = "sqlserver",
+            Host = "db-server",
+            Port = 1433,
+            Database = "app",
+            User = "svc",
+            AwsTunnel = lookedUp,
+        });
+        created.Manifest.Connections.Add(new ConnectionInfo
+        {
+            Id = Guid.NewGuid(),
+            Name = "full",
+            ProviderId = "postgres",
+            Host = "db.internal",
+            Port = 5432,
+            Database = "app",
+            User = "svc",
+            AwsTunnel = full,
+        });
+        created.Manifest.Connections.Add(new ConnectionInfo
+        {
+            Id = Guid.NewGuid(),
+            Name = "minimal",
+            ProviderId = "sqlserver",
+            Host = "10.0.0.5",
+            Port = 1433,
+            Database = "app",
+            User = "svc",
+            AwsTunnel = minimal,
+        });
+        created.Manifest.Connections.Add(new ConnectionInfo
+        {
+            Id = Guid.NewGuid(),
+            Name = "direct",
+            ProviderId = "postgres",
+            Host = "db",
+            Database = "app",
+            User = "svc",
+        });
+        await store.SaveAsync(created, CancellationToken.None);
+
+        var reopened = await store.OpenAsync(dir, CancellationToken.None);
+        var byName = reopened.Manifest.Connections.ToDictionary(c => c.Name);
+        Assert.Equal(full, byName["full"].AwsTunnel);
+        Assert.Equal(minimal, byName["minimal"].AwsTunnel);
+        Assert.False(byName["minimal"].AwsTunnel!.HostIsNameTag);
+        Assert.Equal(lookedUp, byName["looked up"].AwsTunnel);
+        Assert.True(byName["looked up"].AwsTunnel!.HostIsNameTag);
+        Assert.Null(byName["minimal"].AwsTunnel!.Region);
+        Assert.Null(byName["minimal"].AwsTunnel!.BastionEnvironment);
+        Assert.Null(byName["direct"].AwsTunnel);
+        Assert.Null(byName["full"].SshTunnel);
+
+        // A tunnel saved before HostIsNameTag existed: it loads with the lookup off, Host used as written.
+        var savedPath = Path.Combine(dir, "project.json");
+        var saved = await File.ReadAllTextAsync(savedPath);
+        Assert.Matches(@"""hostIsNameTag"":\s*true", saved);
+        var older = System.Text.RegularExpressions.Regex.Replace(saved, @",\s*""hostIsNameTag"":\s*(true|false)", "");
+        Assert.DoesNotContain("hostIsNameTag", older);
+        await File.WriteAllTextAsync(savedPath, older);
+        var olderTunnels = (await store.OpenAsync(dir, CancellationToken.None)).Manifest.Connections
+            .Where(c => c.AwsTunnel is not null).ToList();
+        Assert.Equal(3, olderTunnels.Count);
+        Assert.All(olderTunnels, c => Assert.False(c.AwsTunnel!.HostIsNameTag));
+
+        // A manifest that has never heard of the property: every line naming it is dropped from a project
+        // whose only connection has none.
+        var legacyDir = Path.Combine(_root, "awslegacy");
+        var legacyProject = await store.CreateAsync(legacyDir, "Legacy", CancellationToken.None);
+        legacyProject.Manifest.Connections.Add(new ConnectionInfo
+        {
+            Id = Guid.NewGuid(),
+            Name = "old",
+            ProviderId = "postgres",
+            Host = "db",
+            Database = "app",
+            User = "svc",
+        });
+        await store.SaveAsync(legacyProject, CancellationToken.None);
+        var manifestPath = Path.Combine(legacyDir, "project.json");
+        var legacy = string.Join('\n',
+            (await File.ReadAllTextAsync(manifestPath)).Split('\n').Where(l => !l.Contains("awsTunnel")));
+        Assert.DoesNotContain("awsTunnel", legacy);
+        await File.WriteAllTextAsync(manifestPath, legacy);
+
+        var legacyOpened = await store.OpenAsync(legacyDir, CancellationToken.None);
+        Assert.Null(legacyOpened.Manifest.Connections.Single().AwsTunnel);
+    }
+
     [Fact]
     public async Task Session_round_trips_scratch_name_and_side_pane_state()
     {

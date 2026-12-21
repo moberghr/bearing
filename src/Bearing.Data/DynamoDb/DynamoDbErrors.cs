@@ -1,7 +1,7 @@
-using System.Text.RegularExpressions;
 using Amazon.Runtime;
 using Amazon.Runtime.CredentialManagement;
 using Bearing.Core.Data;
+using Bearing.Data.Aws;
 
 namespace Bearing.Data.DynamoDb;
 
@@ -267,23 +267,10 @@ internal static class DynamoDbErrors
             ? exception
             : new DynamoDbSignInException(profile, ProblemOf(exception), exception);
 
-    // An access-key id has a fixed shape (four letters naming the principal type, then 16 more); a secret or
-    // token is only recognisable by what precedes it, so those are redacted by label.
-    private static readonly Regex AccessKeyId = new(
-        @"\b(?:AKIA|ASIA|AIDA|AROA|AGPA|ANPA|ANVA|APKA)[A-Z0-9]{12,}\b", RegexOptions.CultureInvariant);
-
-    private static readonly Regex LabelledSecret = new(
-        @"(?<key>aws[_ ]?secret[_ ]?access[_ ]?key|secret[_ ]?access[_ ]?key|secret[_ ]?key|session[_ ]?token|security[_ ]?token|x-amz-security-token|access[_ ]?token|bearer)\s*[=:]\s*(?<value>[^\s,;""']+)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
     /// <summary>Redact anything in <paramref name="message"/> that looks like AWS key material, then the
-    /// connection-string passwords <see cref="SafeErrorText"/> already knows.</summary>
-    internal static string Scrub(string message)
-    {
-        var text = AccessKeyId.Replace(message, "***");
-        text = LabelledSecret.Replace(text, m => $"{m.Groups["key"].Value}=***");
-        return SafeErrorText.Redact(text);
-    }
+    /// connection-string passwords <see cref="SafeErrorText"/> already knows. The rules are
+    /// <see cref="AwsErrorText.Scrub"/>'s — one copy, shared with the <c>aws</c> CLI's output.</summary>
+    internal static string Scrub(string message) => AwsErrorText.Scrub(message);
 
     private static IEnumerable<Exception> Chain(Exception exception)
     {

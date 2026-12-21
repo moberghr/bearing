@@ -27,7 +27,9 @@ public static class ConnectionEndpoint
     /// own it describes the wrong machine: <c>127.0.0.1:3306</c> reads as this computer. A loopback target
     /// means the database runs on the bastion itself, so the bastion is named in its place
     /// (<c>db.example.com:3306 via ssh</c>). Any other target keeps its address and names the bastion after
-    /// it (<c>10.0.0.5:3306 via ssh bastion.example.com</c>).
+    /// it (<c>10.0.0.5:3306 via ssh bastion.example.com</c>). An AWS Session Manager tunnel reads the same way,
+    /// with the bastion's <c>Name</c> tag for its host: <c>10.0.0.5:3306 via aws db-bastion</c>, and
+    /// <c>db-bastion:3306 via aws</c> for a loopback target.
     /// </para>
     /// </summary>
     public static string HostPort(ConnectionInfo info)
@@ -48,6 +50,14 @@ public static class ConnectionEndpoint
             var onBastion = TlsPolicy.IsLoopback(info.Host);
             host = onBastion ? ssh.Host : info.Host;
             via = onBastion ? " via ssh" : $" via ssh {ssh.Host}";
+        }
+        else if (info.AwsTunnel is { } aws && !string.IsNullOrWhiteSpace(aws.BastionName))
+        {
+            // The same rule for an AWS bastion, which has a Name tag where an SSH server has a host.
+            var bastion = aws.BastionName.Trim();
+            var onBastion = TlsPolicy.IsLoopback(info.Host);
+            host = onBastion ? bastion : info.Host;
+            via = onBastion ? " via aws" : $" via aws {bastion}";
         }
         return (info.Port == 0 || IsNamedInstance(host) ? host : $"{host}:{info.Port}", via);
     }

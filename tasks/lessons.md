@@ -118,3 +118,50 @@ Reusable corrections and gotchas captured during work.
 - **What happened:** a test of "awaited, not fire-and-forget" passed against a fire-and-forget implementation,
   because the fake answered with a completed task. **Rule:** a fake that proves waiting holds a gate, and the test
   asserts "not complete" before opening it. **When:** any test whose claim is that something is awaited.
+
+## 2026-12-20 — AWS Session Manager tunnel (second tunnel kind)
+
+- **What happened:** the spec assumed, from another tool's source, that a failed `aws ssm start-session` exits
+  non-zero before its ready line with the cause on stderr. The probe run before any code showed a host the bastion
+  cannot resolve prints the ready line first, then the cause on **stdout**, and exits **0** — and that stderr always
+  ends with a plugin version warning. It cost one gate re-open and no rework, because nothing was built yet.
+  **Rule:** when a feature drives an external CLI, probe its *failure* shapes before the spec is sealed — which
+  stream, which exit code, before or after the "ready" line — not only the happy path; a ready marker is a line the
+  tool printed, not proof it is ready. **When:** any spec whose readiness or error handling rests on another
+  program's output.
+- **What happened:** the plan told the probe to write its results into the plan file, and the plan was sealed at
+  approval; writing them there would have made the approval stale. **Rule:** measured results go in a sibling file
+  the plan points to, never into a sealed spec or plan. **When:** a plan with a measure-first step.
+- **What happened:** the checkpoint note recorded the user's real AWS profile and bastion names for the live test,
+  and an implementer agent that read it used them as fixture values in five test files; a reviewer caught it before
+  anything was committed. **Rule:** values a user gives for a live run stay in environment variables and the
+  scratchpad — not in checkpoint notes — and every implementer brief says to use neutral fixture names.
+  **When:** a run that mixes live values with delegated implementation.
+- **What happened:** on this Windows host `./build/test-ssh.sh` failed under Git Bash: `docker exec … /config/…`
+  was rewritten to a Windows path, the bastion stayed unconfigured and three live SSH tests were red at the
+  baseline. **Rule:** run the `build/test-*.sh` container scripts with `MSYS_NO_PATHCONV=1` on Windows, and read a
+  red live test at the baseline as an environment question first. **When:** starting test containers from Git Bash.
+- **What happened:** an identity check that timed out was read as "AWS refused the identity", which would have
+  opened a browser login and started a cooldown for someone who was merely offline; and "CLI not found" was said for
+  a CLI that exists but would not start. Both passed every test and were found by the silent-failure review.
+  **Rule:** when a typed result has a "could not tell" member (timed out, could not run), every consumer decides
+  that member explicitly — it never falls into the branch for a real answer — and a sentence names only what was
+  checked. **When:** mapping an external call's outcomes onto a decision.
+
+## 2026-12-21 — AWS tunnel: Host as an EC2 Name tag
+
+- **What happened:** a new parser test row used the private address the live lookup had just printed, one day
+  after the lesson about live values in fixtures; two reviewers flagged it before it was pushed. **Rule:** a value
+  seen in a probe or a live run is never typed into a test — write the fixture value first (`10.0.0.5`,
+  `db-server`), and grep the diff for the live values before committing. **When:** writing parser or sentence tests
+  right after probing a real system.
+- **What happened:** the spec's last criterion said "both format checks exit 0", but `dotnet format whitespace
+  --verify-no-changes` already fails at the base commit on 15 files this change never touched, so the criterion
+  could not be met as worded. **Rule:** capture the format checks in the baseline with the build and tests, and
+  word the criterion as "no format finding in a changed file". **When:** writing a build-and-format success
+  criterion.
+- **What happened:** a headless dialog test assumed a new connection's Host is blank; the provider declares
+  `localhost` as the field's default, so the "Host is required" line never showed and the test failed for a reason
+  unrelated to the code. **Rule:** read a dialog's starting state from the provider's `ConnectionFields` defaults
+  before asserting on an "empty" form; start from a saved connection when a blank value is the case under test.
+  **When:** writing `ConnectionEditorTests` that depend on an initial field value.
