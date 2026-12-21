@@ -147,3 +147,21 @@ Reusable corrections and gotchas captured during work.
   **Rule:** when a typed result has a "could not tell" member (timed out, could not run), every consumer decides
   that member explicitly — it never falls into the branch for a real answer — and a sentence names only what was
   checked. **When:** mapping an external call's outcomes onto a decision.
+
+## 2026-12-21 — AWS tunnel: Host as an EC2 Name tag
+
+- **What happened:** a new parser test row used the private address the live lookup had just printed, one day
+  after the lesson about live values in fixtures; two reviewers flagged it before it was pushed. **Rule:** a value
+  seen in a probe or a live run is never typed into a test — write the fixture value first (`10.0.0.5`,
+  `db-server`), and grep the diff for the live values before committing. **When:** writing parser or sentence tests
+  right after probing a real system.
+- **What happened:** the spec's last criterion said "both format checks exit 0", but `dotnet format whitespace
+  --verify-no-changes` already fails at the base commit on 15 files this change never touched, so the criterion
+  could not be met as worded. **Rule:** capture the format checks in the baseline with the build and tests, and
+  word the criterion as "no format finding in a changed file". **When:** writing a build-and-format success
+  criterion.
+- **What happened:** a headless dialog test assumed a new connection's Host is blank; the provider declares
+  `localhost` as the field's default, so the "Host is required" line never showed and the test failed for a reason
+  unrelated to the code. **Rule:** read a dialog's starting state from the provider's `ConnectionFields` defaults
+  before asserting on an "empty" form; start from a saved connection when a blank value is the case under test.
+  **When:** writing `ConnectionEditorTests` that depend on an initial field value.
