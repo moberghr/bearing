@@ -111,6 +111,20 @@ public interface IDbProvider
     bool SupportsTunnel => true;
 
     /// <summary>
+    /// Whether, through a tunnel, this engine still uses the connection's <c>Host</c> <b>as a name</b> — for the
+    /// certificate check, the <c>Host</c> header or a request signature — while dialling the tunnel's loopback
+    /// end. False by default: a driver that opens its own TCP socket is handed the loopback end and never looks
+    /// at the host again. True only for the engine that overrides
+    /// <see cref="CreateConnectionFactory(ConnectionInfo, string?, TunnelEndpoint)"/> to keep the real host.
+    /// <para>
+    /// Asked where a Host that is not a host name would be handed to such an engine: an AWS tunnel that looks
+    /// its Host up as an EC2 Name tag (<see cref="AwsTunnel.HostIsNameTag"/>) is not offered for it, and a
+    /// connect naming one is refused.
+    /// </para>
+    /// </summary>
+    bool TunnelUsesHostName => false;
+
+    /// <summary>
     /// Place a failed statement's error (see <see cref="QueryError.SqlState"/>) on the neutral
     /// <see cref="DbErrorKind"/> scale. The engine's codes never leave the provider: the App layer used
     /// to sniff Postgres SQLSTATEs as strings, which quietly mislabelled every other engine's errors.

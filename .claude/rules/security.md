@@ -418,6 +418,25 @@ no SDK call, no other tunnelling tool. Handles are `ITunnelHandle` (shared with 
   found"). The SSO question keeps neither value it is answered with — only whether one was printed.
 - **Never both tunnels.** A connection naming an SSH tunnel and an AWS tunnel is refused at connect; an engine with
   `SupportsTunnel` false refuses either. DO NOT pick one silently.
+- **Host as an EC2 Name tag** (`AwsTunnel.HostIsNameTag`, user decision 2026-12-21): Host is then the server
+  instance's `Name` tag, and **every session start** — first attempt, retry, the dialog's Test, a new session after
+  the last lease ended — runs one more `ec2 describe-instances` (tag `Name`, state `running`, the tunnel's profile
+  and region; **not** the bastion's `Environment` tag) and forwards to that instance's **private IPv4 address**.
+  **Never cached**: a stale address is not seen at session start. The session is still shared by the tag, so a
+  server replaced while one is live is reached again only after that session ends (Reconnect) — never describe the
+  tunnel as following the instance. Four answers stay four (`ServerLookup`): none; **several — refused with the
+  count, never the lowest id**; one without a private IPv4 address; a failed call. The first three are settled (no
+  identity check, no login, no stamp); a failed call goes the bastion lookup's way. Only a dotted-quad IPv4 address
+  reaches `start-session` (`AwsCli.ReadServerLookup`); the instance id is counted and dropped. Refused before any
+  CLI call (`ConnectionFactoryBuilder.RequireUsableNameTag`, and shown in the dialog): a blank Host, a comma (the
+  filter syntax reads it as "or" — measured), and an engine that still uses Host as a name through a tunnel
+  (`IDbProvider.TunnelUsesHostName` — Elasticsearch, OpenSearch, §1.9d; the box is hidden there and saved off).
+  The named-instance refusal is not applied to a tag. EC2 instances only — a managed database (RDS) is not found.
+  `*` / `?` are passed as written (EC2 filter wildcards by AWS's documentation, **not measured**); of the filter
+  syntax's special characters only the comma was measured. Probe:
+  `docs/plans/2026-12-21-aws-tunnel-host-lookup-probe.md`. Live (`LiveAwsTunnelTests`, Windows, a stored-key
+  profile): one match forwards and a SQL Server answers through it; an unknown tag is "none". Several matches, an
+  instance without an address and a failed lookup call are tested against the fake CLI only.
 - **Ready is the marker and 750 ms** (user decision 2026-12-20, measured): the plugin prints `Waiting for
   connections...` and can still fail 60 ms later **with exit code 0 and the cause on stdout** (a host the bastion
   cannot resolve). An exit before the marker or inside the window is a failed start, never a port handed to the
@@ -457,7 +476,7 @@ no SDK call, no other tunnelling tool. Handles are `ITunnelHandle` (shared with 
   → pool evicted, `TunnelLost` raised, transactions on it rolled back and reported (§1.10), `LastConnectFailed`
   **not** set — the connection reads Disconnected and the next query opens a session. The status line says the AWS
   session ended, never why. An SSH tunnel still sets the mark (§9.4). No keep-alive, no background restart.
-- `AwsTunnel.SameRoute` (all four values, trimmed) is part of `SameConnection` and `SameNetwork`. `ExternalAccessPolicy`
+- `AwsTunnel.SameRoute` (all four values, trimmed, and `HostIsNameTag`) is part of `SameConnection` and `SameNetwork`. `ExternalAccessPolicy`
   is untouched: a tunnel is not a credential kind, and the `bearing` command gains a login, not a capability.
 - The plugin's listener is loopback-only as measured (`127.0.0.1`, Windows, plugin 1.2.650.0) — Bearing does not
   choose that address. **Not verified:** the SSO login path live (the probe's profile had stored keys), the

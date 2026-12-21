@@ -229,6 +229,7 @@ public partial class ConnectionDialog : Window
     {
         TlsGroup.IsVisible = _model.SupportsTlsModes;
         TunnelTab.IsVisible = _model.SupportsTunnel;
+        AwsFields.HostLookupOffered = !_model.TunnelUsesHostName;
         ManualCommitBox.IsVisible = _model.SupportsManualCommit;
         ScanGroup.IsVisible = _model.AsksFullScanQuestion;
         ScanNote.Text = ScanGuard.Boundary;
@@ -403,6 +404,12 @@ public partial class ConnectionDialog : Window
         if (hostChanged)
         {
             OnHostChanged(HostValue());
+            // What the chosen tunnel makes of Host — a named instance, or a Name tag that cannot be looked up —
+            // is said when it is typed, not first at Save.
+            if (_model.SupportsTunnel)
+            {
+                ShowTunnelProblem(TunnelProblemNow());
+            }
         }
     }
 

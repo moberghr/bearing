@@ -131,6 +131,10 @@ internal static class ConnectionFactoryBuilder
                 $"'{info.Name}' names {TunnelKind(aws)}, which {provider.DisplayName} connections can't use: they reach "
                 + "an HTTPS endpoint, not a host and port. Remove the tunnel from the connection.");
         }
+        if (aws && info.AwsTunnel!.HostIsNameTag)
+        {
+            RequireUsableNameTag(provider, info);
+        }
         if (credentials is null)
         {
             throw new ConnectionFailedException($"'{info.Name}' needs {TunnelKind(aws)}, and nothing here can open one.");
@@ -144,17 +148,51 @@ internal static class ConnectionFactoryBuilder
     private static string TunnelKind(bool aws) => aws ? "an AWS Session Manager tunnel" : "an SSH tunnel";
 
     /// <summary>
+    /// For an AWS tunnel whose Host is looked up as an EC2 Name tag (<see cref="AwsTunnel.HostIsNameTag"/>): what
+    /// makes that impossible, refused here — before any <c>aws</c> call — in its own sentence. The dialog offers
+    /// none of the three, so only a hand-edited project or a pasted connection gets here.
+    /// <list type="bullet">
+    /// <item>An engine that still uses Host as a name through a tunnel (<see cref="IDbProvider.TunnelUsesHostName"/>):
+    /// a tag is not the name its certificate, <c>Host</c> header or signature is for.</item>
+    /// <item>A blank Host: there is no tag to ask for.</item>
+    /// <item>A comma: the CLI's filter syntax separates values at one (measured), so two tags would be asked
+    /// for and an instance carrying either could be the answer.</item>
+    /// </list>
+    /// </summary>
+    private static void RequireUsableNameTag(IDbProvider provider, ConnectionInfo info)
+    {
+        var lead = $"'{info.Name}' looks its Host up as an EC2 Name tag";
+        if (provider.TunnelUsesHostName)
+        {
+            throw new ConnectionFailedException(
+                $"{lead}, which {provider.DisplayName} connections can't use through a tunnel: they need the server's "
+                + "own host name for the certificate and the request. Turn the lookup off and give the host.");
+        }
+        if (string.IsNullOrWhiteSpace(info.Host))
+        {
+            throw new ConnectionFailedException($"{lead}, and Host is blank.");
+        }
+        if (info.Host.Contains(','))
+        {
+            throw new ConnectionFailedException($"{lead}, and a Name tag holding a comma can't be looked up.");
+        }
+    }
+
+    /// <summary>
     /// Where the tunnel should forward to: the connection's host and port as the SSH server — or the AWS bastion
     /// — sees them. A port of 0 (SQL Server's "default") is the engine's declared default port, since a forward
     /// needs a real one. A SQL Server named instance (<c>host\instance</c>) is refused: its port is found through
     /// the SQL Browser service over UDP, which a TCP forward cannot carry, and the loopback address would drop
-    /// the instance name anyway.
+    /// the instance name anyway. Not asked of a Host that is an EC2 Name tag
+    /// (<see cref="AwsTunnel.HostIsNameTag"/>): that text is a tag, looked up when the session starts, and names
+    /// no instance.
     /// </summary>
     internal static (string Host, int Port) ForwardTarget(IDbProvider provider, ConnectionInfo info)
     {
         var aws = info.AwsTunnel is not null && info.SshTunnel is null;
         var host = info.Host.Trim();
-        if (ConnectionEndpoint.IsNamedInstance(host))
+        var nameTag = aws && info.AwsTunnel!.HostIsNameTag;
+        if (!nameTag && ConnectionEndpoint.IsNamedInstance(host))
         {
             throw new ConnectionFailedException(
                 $"'{info.Name}' names a SQL Server instance ({host}), which can't be reached through {TunnelKind(aws)}: "

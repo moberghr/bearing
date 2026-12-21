@@ -12,7 +12,7 @@ namespace Bearing.App.Controls;
 
 /// <summary>
 /// The Tunnel tab's AWS Session Manager fields: AWS profile, Region, the bastion's Name tag and its Environment
-/// tag, and the note under them. Visuals and wiring only (§2.3) — <see cref="Tunnel"/> is
+/// tag, whether Host is the server's Name tag, and the note under them. Visuals and wiring only (§2.3) — <see cref="Tunnel"/> is
 /// <see cref="AwsTunnelForm.Build"/> over the boxes, and what a picked profile does to the Region box is
 /// <see cref="AwsTunnelForm.RegionFill"/>.
 /// <para>
@@ -33,6 +33,8 @@ public partial class AwsTunnelFields : UserControl
     /// <summary>Set while code writes the boxes, so loading a connection or its suggestions neither fills the
     /// Region box nor reports an edit.</summary>
     private bool _writing;
+
+    private bool _hostLookupOffered = true;
 
     public AwsTunnelFields()
     {
@@ -56,6 +58,32 @@ public partial class AwsTunnelFields : UserControl
         };
         AwsBastionNameBox.TextChanged += (_, _) => OnEdited();
         AwsBastionEnvironmentBox.TextChanged += (_, _) => OnEdited();
+        AwsHostIsNameTagBox.IsCheckedChanged += (_, _) => OnEdited();
+    }
+
+    /// <summary>
+    /// Whether the "Host is an EC2 Name tag" box is offered. False for an engine that still uses the host as a
+    /// name through a tunnel (<see cref="IDbProvider.TunnelUsesHostName"/>, handed in by the dialog — this
+    /// control knows no engine): the box is hidden and <see cref="Tunnel"/> is built with the lookup off,
+    /// whatever a loaded record said, so saving never keeps a lookup the connect would refuse.
+    /// </summary>
+    public bool HostLookupOffered
+    {
+        get => _hostLookupOffered;
+        set
+        {
+            if (_hostLookupOffered == value)
+            {
+                return;
+            }
+            _hostLookupOffered = value;
+            AwsHostIsNameTagBox.IsVisible = value;
+            // Only a ticked box changes what is built.
+            if (AwsHostIsNameTagBox.IsChecked == true)
+            {
+                OnEdited();
+            }
+        }
     }
 
     /// <summary>A box changed — typed, picked, or filled from a picked profile. Raised once per edit: a profile
@@ -66,7 +94,8 @@ public partial class AwsTunnelFields : UserControl
     /// dialog's picker, and what a blank box means is <see cref="AwsTunnelForm.Problem"/>.</summary>
     public AwsTunnel Tunnel
         => AwsTunnelForm.Build(
-            AwsProfileBox.Text, AwsRegionBox.Text, AwsBastionNameBox.Text, AwsBastionEnvironmentBox.Text);
+            AwsProfileBox.Text, AwsRegionBox.Text, AwsBastionNameBox.Text, AwsBastionEnvironmentBox.Text,
+            _hostLookupOffered && AwsHostIsNameTagBox.IsChecked == true);
 
     /// <summary>
     /// Hand in what the two dropdowns offer: the profiles (each with the region its config section sets, if
@@ -112,6 +141,7 @@ public partial class AwsTunnelFields : UserControl
             Show(AwsRegionBox, tunnel?.Region);
             AwsBastionNameBox.Text = tunnel?.BastionName ?? "";
             AwsBastionEnvironmentBox.Text = tunnel?.BastionEnvironment ?? "";
+            AwsHostIsNameTagBox.IsChecked = tunnel?.HostIsNameTag ?? false;
             _regionFill = null;
         }
         finally

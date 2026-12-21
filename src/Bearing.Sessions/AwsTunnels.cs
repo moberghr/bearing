@@ -23,6 +23,13 @@ namespace Bearing.Sessions;
 /// tree. First opens for one key queue, so one lookup, one login and one session serve them all.
 /// </para>
 /// <para>
+/// <b>A Host that is a Name tag</b> (<see cref="AwsTunnel.HostIsNameTag"/>) is looked up at every session start
+/// — the first attempt, the retry, the dialog's Test, a new session after the last lease ended — and the session
+/// forwards to the one running instance's private IPv4 address. Nothing of it is kept: a stale address is not
+/// seen when a session starts, so one cached for the process would stick. Sessions are still shared by the tag,
+/// so a server replaced while one is live is reached again only after that session ends (Reconnect).
+/// </para>
+/// <para>
 /// <b>Sign-in.</b> No Bearing code reads, stores or logs an AWS secret here — the <c>aws</c> process resolves
 /// the profile itself (§1.9c). When a start fails and AWS refuses the profile's identity, a profile with SSO
 /// settings gets one <c>aws sso login</c> (the CLI opens the browser) and one retry; a profile without any is
@@ -158,7 +165,7 @@ public sealed class AwsTunnels
         ForgetBastion(route);
         if (IsSettled(first))
         {
-            throw Failed(info, Sentence(first, route));
+            throw Failed(info, Sentence(first, route, host));
         }
 
         var identity = await _cli.CheckIdentityAsync(route.Tunnel, ct);
@@ -188,10 +195,11 @@ public sealed class AwsTunnels
             return second.Session;
         }
         ForgetBastion(route);
-        throw Failed(info, Sentence(second, route));
+        throw Failed(info, Sentence(second, route, host));
     }
 
-    /// <summary>Lookup (cached per route for the process), a free loopback port, one session start.</summary>
+    /// <summary>Bastion lookup (cached per route for the process), the server lookup when Host is a Name tag
+    /// (never cached), a free loopback port, one session start.</summary>
     private async Task<Attempt> AttemptAsync(Route route, string host, int port, SessionId? key, CancellationToken ct)
     {
         string? instance;
@@ -217,8 +225,28 @@ public sealed class AwsTunnels
             }
         }
 
+        // A Host that is a Name tag is looked up now, at every start: nothing an earlier start found is reused.
+        var target = host;
+        if (route.HostIsNameTag)
+        {
+            switch (await _cli.FindServerAsync(route.Tunnel, host, ct))
+            {
+                case ServerLookup.Found found:
+                    target = found.Address;
+                    break;
+                case ServerLookup.Failed failed:
+                    return new Attempt(null, failed.Problem, AttemptStep.ServerLookup);
+                case ServerLookup.SeveralMatched several:
+                    return new Attempt(null, null, AttemptStep.SeveralServers, several.Count);
+                case ServerLookup.NoAddress:
+                    return new Attempt(null, null, AttemptStep.ServerNoAddress);
+                default:
+                    return new Attempt(null, null, AttemptStep.NoServer);
+            }
+        }
+
         var localPort = _freePort();
-        var process = _cli.StartSession(route.Tunnel, instance, host, port, localPort);
+        var process = _cli.StartSession(route.Tunnel, instance, target, port, localPort);
         AwsCliProblem? problem;
         try
         {
@@ -375,19 +403,31 @@ public sealed class AwsTunnels
     }
 
     /// <summary>A failure another try cannot change, and that says nothing about the login: the CLI or the
-    /// plugin is missing, the profile does not exist, no region, or the lookup answered with no instance.</summary>
+    /// plugin is missing, the profile does not exist, no region, or a lookup that answered — with no bastion, or
+    /// for a Host that is a Name tag with no server, several, or one without an address. A server lookup whose
+    /// call failed is not settled: it is a failed call like any other.</summary>
     private static bool IsSettled(Attempt attempt)
-        => attempt.Step == AttemptStep.NoBastion
+        => attempt.Step is AttemptStep.NoBastion or AttemptStep.NoServer or AttemptStep.SeveralServers
+               or AttemptStep.ServerNoAddress
            || attempt.Problem?.Kind is AwsCliProblemKind.CliNotFound or AwsCliProblemKind.PluginNotFound
                or AwsCliProblemKind.ProfileNotFound or AwsCliProblemKind.RegionMissing;
 
-    private static string Sentence(Attempt attempt, Route route)
+    /// <param name="host">The connection's Host as it was asked for — the tag, when it is looked up.</param>
+    private static string Sentence(Attempt attempt, Route route, string host)
         => attempt.Step switch
         {
             AttemptStep.NoBastion => route.Environment is null
                 ? $"No running instance has the tag Name={route.Name}."
                 : $"No running instance has the tags Name={route.Name} and Environment={route.Environment}.",
             AttemptStep.Lookup => Sentence(attempt.Problem!, route, "the bastion lookup"),
+            // The three answers of the server lookup carry no problem: the call worked.
+            AttemptStep.NoServer =>
+                $"No running instance has the tag Name={host}. Host is looked up as an EC2 Name tag for this connection.",
+            AttemptStep.SeveralServers =>
+                $"{attempt.Matches} running instances have the tag Name={host}, and Bearing does not pick one. "
+                + "Use a Name tag only one running instance has, or turn the lookup off and give the server's address.",
+            AttemptStep.ServerNoAddress => $"The running instance with the tag Name={host} has no private IPv4 address.",
+            AttemptStep.ServerLookup => Sentence(attempt.Problem!, route, "the server lookup"),
             _ => attempt.Problem!.Kind switch
             {
                 AwsCliProblemKind.TimedOut => "The session did not come up within 30 s.",
@@ -441,17 +481,30 @@ public sealed class AwsTunnels
     {
         NoBastion,
         Lookup,
+
+        /// <summary>The server lookup's call failed.</summary>
+        ServerLookup,
+
+        /// <summary>The server lookup answered: no running instance carries the tag.</summary>
+        NoServer,
+
+        /// <summary>The server lookup answered: more than one does.</summary>
+        SeveralServers,
+
+        /// <summary>The server lookup answered: the one that does has no private IPv4 address.</summary>
+        ServerNoAddress,
         Session,
     }
 
-    private sealed record Attempt(SharedAwsSession? Session, AwsCliProblem? Problem, AttemptStep Step);
+    /// <param name="Matches">For <see cref="AttemptStep.SeveralServers"/>, how many instances carry the tag.</param>
+    private sealed record Attempt(SharedAwsSession? Session, AwsCliProblem? Problem, AttemptStep Step, int Matches = 0);
 
-    /// <summary>The tunnel's four values as they are used: trimmed, a blank optional one as null.</summary>
-    private sealed record Route(string Profile, string? Region, string Name, string? Environment)
+    /// <summary>The tunnel's values as they are used: trimmed, a blank optional one as null.</summary>
+    private sealed record Route(string Profile, string? Region, string Name, string? Environment, bool HostIsNameTag)
     {
         public static Route Of(AwsTunnel tunnel)
             => new(tunnel.Profile.Trim(), AwsTunnel.Optional(tunnel.Region), tunnel.BastionName.Trim(),
-                AwsTunnel.Optional(tunnel.BastionEnvironment));
+                AwsTunnel.Optional(tunnel.BastionEnvironment), tunnel.HostIsNameTag);
 
         public AwsTunnel Tunnel => new()
         {
@@ -459,6 +512,7 @@ public sealed class AwsTunnels
             Region = Region,
             BastionName = Name,
             BastionEnvironment = Environment,
+            HostIsNameTag = HostIsNameTag,
         };
 
         public BastionKey Bastion => new(Profile, Region, Name, Environment);

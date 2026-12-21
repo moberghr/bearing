@@ -710,9 +710,283 @@ public class AwsTunnelTests
         Assert.Contains("'orders' names an AWS Session Manager tunnel, which Amazon DynamoDB connections can't use", ex.Message);
         Assert.Empty(cli.Calls);
     }
+    // ---- a Host that is an EC2 Name tag: looked up at every session start ---------------------------------
+
+    private static readonly AwsTunnel ByTag = Tunnel with { HostIsNameTag = true };
+
+    private static ConnectionInfo TagConn(Guid? id = null) => Conn(id, ByTag) with { Host = "db-server" };
+
+    private static Task<AwsTunnelHandle> OpenByTag(AwsTunnels tunnels, ConnectionInfo info, bool userAsked = false,
+        bool ownSession = false)
+        => tunnels.OpenAsync(info, "db-server", 5432, userAsked, default, ownSession);
+
+    [Fact]
+    public async Task A_host_that_is_a_name_tag_is_looked_up_and_the_session_forwards_to_the_instances_private_address()
+    {
+        var cli = new FakeAwsCli();
+        var tunnels = new AwsTunnels(cli, freePort: () => 40001);
+
+        await using var handle = await OpenByTag(tunnels, TagConn());
+
+        Assert.Equal(["lookup", "server db-server", "session i-0aaa 10.0.0.5:5432 -> 40001"], cli.Calls);
+        Assert.Equal(new TunnelEndpoint("127.0.0.1", 40001), handle.Endpoint);
+        // The server lookup runs under the tunnel's own profile and region, like the other two calls.
+        Assert.All(cli.SeenTunnels, seen => Assert.Equal(ByTag, seen));
+    }
+
+    [Fact]
+    public async Task Without_the_lookup_host_is_used_as_written_and_no_server_is_asked_for()
+    {
+        var cli = new FakeAwsCli();
+        var tunnels = new AwsTunnels(cli, freePort: () => 40001);
+
+        await using var handle = await tunnels.OpenAsync(Conn() with { Host = "db-server" }, "db-server", 5432, false, default);
+
+        Assert.Equal(["lookup", "session i-0aaa db-server:5432 -> 40001"], cli.Calls);
+    }
+
+    [Fact]
+    public async Task Leases_of_one_session_share_one_lookup_and_a_new_session_looks_the_server_up_again()
+    {
+        var cli = new FakeAwsCli();
+        cli.Servers.Enqueue(new ServerLookup.Found("10.0.0.5"));
+        // The instance was replaced between the two sessions.
+        cli.Servers.Enqueue(new ServerLookup.Found("10.0.0.9"));
+        var tunnels = new AwsTunnels(cli, freePort: () => 40001);
+        var info = TagConn();
+
+        var first = await OpenByTag(tunnels, info with { Database = "app" });
+        var second = await OpenByTag(tunnels, info with { Database = "reporting" });
+        var reader = await OpenByTag(tunnels, info);
+        Assert.Single(cli.Sessions);
+        Assert.Equal(1, cli.Count("server"));
+
+        await first.DisposeAsync();
+        await second.DisposeAsync();
+        await reader.DisposeAsync();
+        await using var again = await OpenByTag(tunnels, info);
+
+        // The bastion's id is cached for the process; the server's address never is.
+        Assert.Equal(1, cli.Count("lookup"));
+        Assert.Equal(2, cli.Count("server"));
+        Assert.Equal("session i-0aaa 10.0.0.9:5432 -> 40001", cli.Calls[^1]);
+    }
+
+    [Fact]
+    public async Task The_same_host_text_read_as_a_tag_and_read_as_a_host_never_share_a_session()
+    {
+        var cli = new FakeAwsCli();
+        var tunnels = new AwsTunnels(cli);
+        var id = Guid.NewGuid();
+
+        await using var byTag = await OpenByTag(tunnels, TagConn(id));
+        await using var literal = await tunnels.OpenAsync(Conn(id) with { Host = "db-server" }, "db-server", 5432, false, default);
+
+        Assert.Equal(2, cli.Sessions.Count);
+        Assert.Equal(1, cli.Count("server"));
+    }
+
+    [Fact]
+    public async Task The_dialogs_test_looks_the_server_up_for_its_own_session()
+    {
+        var cli = new FakeAwsCli();
+        var tunnels = new AwsTunnels(cli, freePort: () => 40001);
+
+        await using var handle = await OpenByTag(tunnels, TagConn(), userAsked: true, ownSession: true);
+
+        Assert.Equal(["lookup", "server db-server", "session i-0aaa 10.0.0.5:5432 -> 40001"], cli.Calls);
+        Assert.Equal(0, tunnels.OpenSessionCount);
+    }
+
+    public static TheoryData<string, string> ServerAnswers => new()
+    {
+        { "none", "No running instance has the tag Name=db-server. Host is looked up as an EC2 Name tag for this connection." },
+        {
+            "several",
+            "3 running instances have the tag Name=db-server, and Bearing does not pick one. Use a Name tag only one "
+            + "running instance has, or turn the lookup off and give the server's address."
+        },
+        { "no address", "The running instance with the tag Name=db-server has no private IPv4 address." },
+    };
+
+    /// <summary>The lookup answered, so nothing is wrong with the login: no identity check, no browser, no
+    /// cooldown — and no session, least of all one to an instance picked from several.</summary>
+    [Theory]
+    [MemberData(nameof(ServerAnswers))]
+    public async Task A_server_lookup_that_answers_without_one_address_is_its_own_sentence_and_starts_nothing(
+        string answer, string sentence)
+    {
+        var cli = new FakeAwsCli();
+        cli.Servers.Enqueue(answer switch
+        {
+            "none" => new ServerLookup.NoneMatched(),
+            "several" => new ServerLookup.SeveralMatched(3),
+            _ => new ServerLookup.NoAddress(),
+        });
+        var cooldown = new FakeAwsLoginCooldown();
+        var notices = new List<string>();
+        var tunnels = new AwsTunnels(cli) { Cooldown = cooldown, Notice = notices.Add };
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => OpenByTag(tunnels, TagConn(), userAsked: true));
+
+        Assert.Equal("AWS Session Manager for 'orders': " + sentence, ex.Message);
+        Assert.Equal(["lookup", "server"], cli.Steps);
+        Assert.Empty(cli.Sessions);
+        Assert.Empty(notices);
+        Assert.Empty(cooldown.Calls);
+        Assert.Equal(0, tunnels.OpenSessionCount);
+    }
+
+    [Fact]
+    public async Task A_server_lookup_whose_call_fails_on_an_sso_profile_gets_one_login_and_a_retry_that_looks_up_again()
+    {
+        var cli = new FakeAwsCli { IdentityRefusedUntilLogin = true };
+        cli.Servers.Enqueue(new ServerLookup.Failed(new AwsCliProblem(AwsCliProblemKind.Other, "ExpiredTokenException SECRET-CLI-TEXT")));
+        var cooldown = new FakeAwsLoginCooldown();
+        var notices = new List<string>();
+        var tunnels = new AwsTunnels(cli, freePort: () => 40001) { Cooldown = cooldown, Notice = notices.Add };
+
+        await using var handle = await OpenByTag(tunnels, TagConn());
+
+        Assert.Equal(["lookup", "server", "identity", "sso?", "login", "lookup", "server", "session"], cli.Steps);
+        Assert.Equal("session i-0aaa 10.0.0.5:5432 -> 40001", cli.Calls[^1]);
+        Assert.Single(notices);
+        Assert.Empty(cooldown.Stamps);
+    }
+
+    [Fact]
+    public async Task A_server_lookup_whose_call_fails_on_a_stored_key_profile_is_never_sent_to_a_login()
+    {
+        var cli = new FakeAwsCli { IdentityRefusedUntilLogin = true, HasSso = false };
+        cli.Servers.Enqueue(new ServerLookup.Failed(new AwsCliProblem(AwsCliProblemKind.Other, "ExpiredTokenException SECRET-CLI-TEXT")));
+        var cooldown = new FakeAwsLoginCooldown();
+        var tunnels = new AwsTunnels(cli) { Cooldown = cooldown };
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => OpenByTag(tunnels, TagConn(), userAsked: true));
+
+        Assert.Equal(
+            "AWS Session Manager for 'orders': AWS refused the credentials of profile 'prod'. It has no SSO settings, "
+            + "so Bearing cannot renew it by signing in.",
+            ex.Message);
+        Assert.Equal(["lookup", "server", "identity", "sso?"], cli.Steps);
+        Assert.Empty(cooldown.Calls);
+    }
+
+    /// <summary>The identity is fine, so the call is tried once more — with a fresh lookup — and what the second
+    /// failure says is shown: a timeout in its own words, anything else with the scrubbed cause.</summary>
+    [Theory]
+    [InlineData("TimedOut", null, "The server lookup did not answer within 30 s.")]
+    [InlineData("Other", "UnauthorizedOperation: not authorized to perform ec2:DescribeInstances", "The server lookup failed: UnauthorizedOperation: not authorized to perform ec2:DescribeInstances")]
+    [InlineData("Other", null, "The server lookup failed.")]
+    public async Task A_server_lookup_that_keeps_failing_with_a_good_identity_says_what_failed(
+        string kind, string? detail, string sentence)
+    {
+        var cli = new FakeAwsCli();
+        var problem = new AwsCliProblem(Enum.Parse<AwsCliProblemKind>(kind), detail);
+        cli.Servers.Enqueue(new ServerLookup.Failed(problem));
+        cli.Servers.Enqueue(new ServerLookup.Failed(problem));
+        var cooldown = new FakeAwsLoginCooldown();
+        var tunnels = new AwsTunnels(cli) { Cooldown = cooldown };
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => OpenByTag(tunnels, TagConn()));
+
+        Assert.Equal("AWS Session Manager for 'orders': " + sentence, ex.Message);
+        Assert.Equal(["lookup", "server", "identity", "lookup", "server"], cli.Steps);
+        Assert.Empty(cli.Sessions);
+        Assert.Empty(cooldown.Calls);
+    }
+
+    // ---- the recipe: what a Name tag in Host cannot be ----------------------------------------------------
+
+    [Fact]
+    public async Task The_recipe_hands_the_trimmed_host_to_the_lookup_as_the_tag()
+    {
+        var cli = new FakeAwsCli();
+        var info = TagConn() with { ProviderId = "sqlserver", Host = " db-server ", Port = 0 };
+
+        await using var tunnel = await ConnectionFactoryBuilder.RouteAsync(
+            Resolver(cli), new ProviderRegistry().Get("sqlserver"), info, default);
+
+        Assert.NotNull(tunnel);
+        Assert.Equal(["lookup", "server", "session"], cli.Steps);
+        Assert.Equal("server db-server", cli.Calls[1]);
+        // Port 0 is the engine's declared default, as for a Host used as written.
+        Assert.Contains(" 10.0.0.5:1433 -> ", cli.Calls[^1]);
+    }
+
+    public static TheoryData<string, string, string> UnusableNameTags => new()
+    {
+        {
+            "elasticsearch", "db-server",
+            "'orders' looks its Host up as an EC2 Name tag, which Elasticsearch connections can't use through a tunnel: "
+            + "they need the server's own host name for the certificate and the request. Turn the lookup off and give the host."
+        },
+        {
+            "opensearch", "db-server",
+            "'orders' looks its Host up as an EC2 Name tag, which OpenSearch connections can't use through a tunnel: "
+            + "they need the server's own host name for the certificate and the request. Turn the lookup off and give the host."
+        },
+        { "postgres", "   ", "'orders' looks its Host up as an EC2 Name tag, and Host is blank." },
+        {
+            "postgres", "db-a,db-b",
+            "'orders' looks its Host up as an EC2 Name tag, and a Name tag holding a comma can't be looked up."
+        },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnusableNameTags))]
+    public async Task A_name_tag_that_cannot_be_looked_up_is_refused_before_any_aws_call(
+        string providerId, string host, string sentence)
+    {
+        var cli = new FakeAwsCli();
+        var info = TagConn() with { ProviderId = providerId, Host = host };
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => ConnectionFactoryBuilder.RouteAsync(
+            Resolver(cli), new ProviderRegistry().Get(providerId), info, default));
+
+        Assert.Equal(sentence, ex.Message);
+        Assert.Empty(cli.Calls);
+    }
+
+    /// <summary>Only the engines whose tunnel factory keeps the real host answer the flag; with the lookup off
+    /// they are routed as before.</summary>
+    [Fact]
+    public async Task Only_an_engine_that_uses_the_host_name_through_a_tunnel_refuses_the_lookup()
+    {
+        var providers = new ProviderRegistry();
+        Assert.False(providers.Get("postgres").TunnelUsesHostName);
+        Assert.False(providers.Get("sqlserver").TunnelUsesHostName);
+        Assert.False(providers.Get("mysql").TunnelUsesHostName);
+        Assert.True(providers.Get("elasticsearch").TunnelUsesHostName);
+        Assert.True(providers.Get("opensearch").TunnelUsesHostName);
+
+        var cli = new FakeAwsCli();
+        var literal = Conn() with { ProviderId = "elasticsearch", Host = "search.internal", Port = 9200 };
+        await using var tunnel = await ConnectionFactoryBuilder.RouteAsync(
+            Resolver(cli), providers.Get("elasticsearch"), literal, default);
+
+        Assert.Equal(["lookup", "session"], cli.Steps);
+    }
+
+    /// <summary>A backslash in Host names a SQL Server instance only when Host is a host: as a tag it is a
+    /// character of the tag, and what the lookup makes of it is the lookup's answer.</summary>
+    [Fact]
+    public async Task A_backslash_in_a_name_tag_is_not_refused_as_a_named_instance()
+    {
+        var cli = new FakeAwsCli();
+        var providers = new ProviderRegistry();
+        var info = TagConn() with { ProviderId = "sqlserver", Host = @"db\server", Port = 1433 };
+
+        await using var tunnel = await ConnectionFactoryBuilder.RouteAsync(Resolver(cli), providers.Get("sqlserver"), info, default);
+        var refused = await Assert.ThrowsAsync<ConnectionFailedException>(() => ConnectionFactoryBuilder.RouteAsync(
+            Resolver(cli), providers.Get("sqlserver"), info with { AwsTunnel = Tunnel }, default));
+
+        Assert.Equal(@"server db\server", cli.Calls[1]);
+        Assert.Contains("names a SQL Server instance", refused.Message);
+    }
 }
 
-/// <summary>The four CLI calls and the session start, scripted. Every call is recorded in order; results come
+/// <summary>The five CLI calls and the session start, scripted. Every call is recorded in order; results come
 /// from the queues, and an empty queue answers "it worked".</summary>
 internal sealed class FakeAwsCli : IAwsCli
 {
@@ -721,6 +995,8 @@ internal sealed class FakeAwsCli : IAwsCli
     private bool _loggedIn;
 
     public Queue<BastionLookup> Lookups { get; } = new();
+    /// <summary>What each server lookup answers; an empty queue answers one instance at 10.0.0.5.</summary>
+    public Queue<ServerLookup> Servers { get; } = new();
     /// <summary>What each session start answers: null = ready.</summary>
     public Queue<AwsCliProblem?> Starts { get; } = new();
     public List<FakeAwsSession> Sessions { get; } = [];
@@ -738,7 +1014,7 @@ internal sealed class FakeAwsCli : IAwsCli
     public TaskCompletionSource? StartGate { get; set; }
 
     public IReadOnlyList<string> Calls { get { lock (_gate) return [.. _calls]; } }
-    /// <summary>The calls by their first word: "lookup", "session", "identity", "sso?", "login".</summary>
+    /// <summary>The calls by their first word: "lookup", "server", "session", "identity", "sso?", "login".</summary>
     public IReadOnlyList<string> Steps => [.. Calls.Select(c => c.Split(' ')[0])];
     public int Count(string step) => Steps.Count(s => s == step);
 
@@ -762,6 +1038,13 @@ internal sealed class FakeAwsCli : IAwsCli
         Record("lookup", tunnel);
         lock (_gate)
             return Task.FromResult(Lookups.Count > 0 ? Lookups.Dequeue() : new BastionLookup.Found("i-0aaa"));
+    }
+
+    public Task<ServerLookup> FindServerAsync(AwsTunnel tunnel, string nameTag, CancellationToken ct)
+    {
+        Record("server " + nameTag, tunnel);
+        lock (_gate)
+            return Task.FromResult(Servers.Count > 0 ? Servers.Dequeue() : new ServerLookup.Found("10.0.0.5"));
     }
 
     public Task<AwsCliProblem?> CheckIdentityAsync(AwsTunnel tunnel, CancellationToken ct)

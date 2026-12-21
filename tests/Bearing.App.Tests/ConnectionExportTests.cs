@@ -194,6 +194,24 @@ public class ConnectionExportTests : IDisposable
         Assert.DoesNotContain("\"BastionEnvironment\"", text);
     }
 
+    /// <summary>Whether Host is a tag is part of the route: a paste that dropped it would forward to the tag as
+    /// if it were a host. A payload written before the property existed reads as off.</summary>
+    [Fact]
+    public void The_clipboard_carries_whether_host_is_a_name_tag_and_an_older_payload_reads_as_off()
+    {
+        var lookedUp = Bastion with { HostIsNameTag = true };
+        var text = ConnectionClipboard.Write([Plain("tunnelled", host: "db-server") with { AwsTunnel = lookedUp }]);
+
+        Assert.True(ConnectionClipboard.TryRead(text, out var read));
+        Assert.Equal(lookedUp, Assert.Single(read).AwsTunnel);
+
+        Assert.Matches(@"""HostIsNameTag"":\s*true", text);
+        var older = System.Text.RegularExpressions.Regex.Replace(text, @",\s*""HostIsNameTag"":\s*true", "");
+        Assert.DoesNotContain("HostIsNameTag", older);
+        Assert.True(ConnectionClipboard.TryRead(older, out var readOlder));
+        Assert.Equal(Bastion, Assert.Single(readOlder).AwsTunnel);
+    }
+
     [Fact]
     public void A_connection_without_an_aws_tunnel_pastes_without_one_and_writes_no_entry_for_it()
     {

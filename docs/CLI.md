@@ -355,7 +355,9 @@ whole name.
 A connection whose Tunnel tab names an AWS bastion is reached the same way from the command as from the app:
 `bearing` looks the bastion up, has your `aws` CLI open a Session Manager port-forwarding session, runs the
 statement through it and ends the session before it exits. It needs AWS CLI v2 and the Session Manager plugin
-on the machine, and every invocation pays for a lookup and a session start — a few seconds.
+on the machine, and every invocation pays for a lookup and a session start — a few seconds. Where the Tunnel
+tab says Host is an EC2 Name tag, each invocation also looks up the one running instance carrying that tag and
+forwards to its private address; no instance, or more than one, fails the command with a sentence that says which.
 
 **The command may open your browser.** When AWS refuses the profile's login and the profile has SSO settings,
 `bearing` runs `aws sso login --profile <name>` and tries once more. It says so first — the notice, and

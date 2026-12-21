@@ -142,6 +142,11 @@ public sealed class SearchProvider : IDbProvider
     /// while still naming the real host — see <see cref="CreateConnectionFactory(ConnectionInfo, string?, TunnelEndpoint)"/>.</summary>
     public bool SupportsTunnel => true;
 
+    /// <summary>True: the factory built for a tunnel keeps the connection's host for the request URI, the
+    /// <c>Host</c> header, the certificate check and the SigV4 signature (the overload below), so Host has to be
+    /// the server's own name — never a tag that is looked up.</summary>
+    public bool TunnelUsesHostName => true;
+
     /// <summary>False: Bearing has no read of the servers' running tasks to show or cancel.</summary>
     public bool SupportsServerActivity => false;
 

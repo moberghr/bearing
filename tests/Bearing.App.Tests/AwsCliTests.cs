@@ -121,6 +121,69 @@ public class AwsCliTests
             AwsCli.LookupArguments(Tunnel),
             AwsCli.LookupArguments(new AwsTunnel { Profile = " work ", BastionName = " db-bastion ", BastionEnvironment = "  ", Region = "" }));
 
+    // ---- The server lookup: a Host that is an EC2 Name tag ---------------------------------------------
+
+    [Fact]
+    public void The_server_lookup_filters_on_the_tag_and_running_and_asks_for_the_id_and_the_private_address()
+        => Assert.Equal(
+            [
+                "ec2", "describe-instances", "--filters",
+                "Name=tag:Name,Values=db-server",
+                "Name=instance-state-name,Values=running",
+                "--query", "Reservations[].Instances[].[InstanceId,PrivateIpAddress]",
+                "--output", "text",
+                "--profile", "work",
+            ],
+            AwsCli.ServerLookupArguments(Tunnel, "db-server"));
+
+    /// <summary>The Environment tag is the bastion's: the server is asked for by its Name tag alone.</summary>
+    [Fact]
+    public void The_server_lookup_passes_the_region_when_set_trims_the_tag_and_never_asks_the_bastions_environment_tag()
+        => Assert.Equal(
+            [
+                "ec2", "describe-instances", "--filters",
+                "Name=tag:Name,Values=db-server",
+                "Name=instance-state-name,Values=running",
+                "--query", "Reservations[].Instances[].[InstanceId,PrivateIpAddress]",
+                "--output", "text",
+                "--profile", "work",
+                "--region", "eu-west-1",
+            ],
+            AwsCli.ServerLookupArguments(Tunnel with { BastionEnvironment = "prod", Region = "eu-west-1" }, " db-server "));
+
+    private static string Said(ServerLookup lookup) => lookup switch
+    {
+        ServerLookup.Found found => "found " + found.Address,
+        ServerLookup.NoneMatched => "none",
+        ServerLookup.SeveralMatched several => "several " + several.Count,
+        ServerLookup.NoAddress => "no address",
+        ServerLookup.Failed failed => "failed " + failed.Problem.Kind,
+        _ => "?",
+    };
+
+    [Theory]
+    // As measured: the id, a tab, the address, CRLF.
+    [InlineData("i-0aaa\t10.0.0.5\r\n", "found 10.0.0.5")]
+    [InlineData("i-0123456789abcdef0 172.31.139.85\n", "found 172.31.139.85")]
+    // Nothing printed, or nothing that is an instance.
+    [InlineData("", "none")]
+    [InlineData("\r\n", "none")]
+    [InlineData("None\r\n", "none")]
+    [InlineData("something else entirely 10.0.0.5\n", "none")]
+    // More than one instance is counted, never chosen from — whatever their addresses are.
+    [InlineData("i-0aaa\t10.0.0.5\r\ni-0bbb\t10.0.0.6\r\n", "several 2")]
+    [InlineData("i-0aaa\t10.0.0.5\ni-0bbb\tNone\ni-0ccc\t10.0.0.7\n", "several 3")]
+    // One instance, and what stands for its address is not a dotted-quad IPv4 address.
+    [InlineData("i-0aaa\tNone\r\n", "no address")]
+    [InlineData("i-0aaa\r\n", "no address")]
+    [InlineData("i-0aaa\t1\r\n", "no address")]
+    [InlineData("i-0aaa\t10.0.5\r\n", "no address")]
+    [InlineData("i-0aaa\tdb.internal\r\n", "no address")]
+    [InlineData("i-0aaa\tfd00::5\r\n", "no address")]
+    [InlineData("i-0aaa\t10.0.0.5;x\r\n", "no address")]
+    public void The_server_lookups_output_is_one_address_or_a_typed_absence(string output, string expected)
+        => Assert.Equal(expected, Said(AwsCli.ReadServerLookup(output)));
+
     [Fact]
     public void The_identity_check_runs_under_the_profile_with_the_region_only_when_set()
     {
@@ -528,6 +591,67 @@ public class AwsCliTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => Cli(ChildScript.Wait(30)).FindBastionAsync(Tunnel, cancel.Token).WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task The_server_lookup_runs_its_arguments_and_returns_the_one_address()
+    {
+        IReadOnlyList<string>? asked = null;
+        var cli = new AwsCli(arguments =>
+        {
+            asked = arguments;
+
+            return ChildShell.StartInfo(ChildScript.Out("i-0aaa 10.0.0.5"));
+        });
+
+        var found = await cli.FindServerAsync(Tunnel, "db-server", CancellationToken.None).WaitAsync(Bound);
+
+        Assert.Equal(new ServerLookup.Found("10.0.0.5"), found);
+        Assert.Equal(AwsCli.ServerLookupArguments(Tunnel, "db-server"), asked);
+    }
+
+    [Fact]
+    public async Task A_server_lookup_that_prints_nothing_matched_nothing_and_one_that_prints_two_instances_picks_neither()
+    {
+        var none = await Cli(ChildScript.Exit(0)).FindServerAsync(Tunnel, "db-server", CancellationToken.None).WaitAsync(Bound);
+        var two = await Cli(ChildScript.Out("i-0aaa 10.0.0.5").Then(ChildScript.Out("i-0bbb 10.0.0.6")))
+            .FindServerAsync(Tunnel, "db-server", CancellationToken.None).WaitAsync(Bound);
+
+        Assert.IsType<ServerLookup.NoneMatched>(none);
+        Assert.Equal(new ServerLookup.SeveralMatched(2), two);
+    }
+
+    [Fact]
+    public async Task A_server_lookup_that_fails_is_classified_from_stderr_and_its_stdout_is_never_an_answer()
+    {
+        var unknownProfile = await Cli(ChildScript.Err(NoProfileLine).Then(ChildScript.Exit(255)))
+            .FindServerAsync(Tunnel, "db-server", CancellationToken.None).WaitAsync(Bound);
+        var other = await Cli(ChildScript.Out("i-0aaa 10.0.0.5").Then(ChildScript.Err(NotConnectedLine)).Then(ChildScript.Exit(254)))
+            .FindServerAsync(Tunnel, "db-server", CancellationToken.None).WaitAsync(Bound);
+
+        Assert.Equal(new ServerLookup.Failed(new AwsCliProblem(AwsCliProblemKind.ProfileNotFound)), unknownProfile);
+        Assert.Equal(new ServerLookup.Failed(new AwsCliProblem(AwsCliProblemKind.Other, NotConnectedLine)), other);
+    }
+
+    [Fact]
+    public async Task A_server_lookup_that_outlives_its_bound_or_cannot_start_says_which()
+    {
+        var slow = await Cli(ChildScript.Wait(30), call: TimeSpan.FromMilliseconds(300))
+            .FindServerAsync(Tunnel, "db-server", CancellationToken.None).WaitAsync(Bound);
+        var missing = await new AwsCli(_ => ChildShell.Missing())
+            .FindServerAsync(Tunnel, "db-server", CancellationToken.None).WaitAsync(Bound);
+
+        Assert.Equal(new ServerLookup.Failed(new AwsCliProblem(AwsCliProblemKind.TimedOut)), slow);
+        Assert.Equal(new ServerLookup.Failed(new AwsCliProblem(AwsCliProblemKind.CliNotFound)), missing);
+    }
+
+    [Fact]
+    public async Task A_cancelled_server_lookup_throws_the_cancellation()
+    {
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => Cli(ChildScript.Wait(30)).FindServerAsync(Tunnel, "db-server", cancel.Token).WaitAsync(Bound));
     }
 
     [Fact]

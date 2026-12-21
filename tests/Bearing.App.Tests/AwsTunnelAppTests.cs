@@ -188,6 +188,8 @@ public class AwsTunnelAppTests : IDisposable
         [Bastion with { BastionName = "db-bastion-2" }],
         [Bastion with { BastionEnvironment = "staging" }],
         [Bastion with { BastionEnvironment = null }],
+        // The same Host text read as an EC2 Name tag is another server.
+        [Bastion with { HostIsNameTag = true }],
         // As written: AWS compares profile names and tag values case-sensitively.
         [Bastion with { BastionName = "DB-BASTION" }],
         [null],

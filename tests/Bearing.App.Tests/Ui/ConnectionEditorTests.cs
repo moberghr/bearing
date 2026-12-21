@@ -944,6 +944,133 @@ public class ConnectionEditorTests
         finally { ConnectionEditorProbe.Close(dialog); }
     });
 
+    // ---- Host as an EC2 Name tag ---------------------------------------------------------------------
+
+    private static CheckBox HostIsNameTagBox(ConnectionDialog dialog)
+        => Assert.IsType<CheckBox>(Assert.Single(ConnectionEditorProbe.Named(dialog, "AwsHostIsNameTagBox")));
+
+    [Fact]
+    public Task Ticking_host_is_a_name_tag_builds_the_flag_and_a_host_that_cannot_be_a_tag_is_said_as_it_is_typed() => _ui.Run(() =>
+    {
+        var dialog = ShowOnAws();
+        try
+        {
+            ConnectionEditorProbe.Type(dialog, "AwsProfile", "work");
+            ConnectionEditorProbe.Type(dialog, "AwsBastionName", "db-bastion");
+            var box = HostIsNameTagBox(dialog);
+            Assert.True(box.IsVisible);
+            Assert.NotEqual(true, box.IsChecked);
+            Assert.False(dialog.BuildConnection().AwsTunnel!.HostIsNameTag);
+            Assert.False(TunnelProblem(dialog).IsVisible);
+
+            box.IsChecked = true;
+            Pump(dialog);
+
+            Assert.True(dialog.BuildConnection().AwsTunnel!.HostIsNameTag);
+            Assert.Equal(AwsFields(dialog).Tunnel, dialog.BuildConnection().AwsTunnel);
+            // A new connection starts on the engine's default host, which is a tag like any other text.
+            Assert.False(TunnelProblem(dialog).IsVisible);
+
+            // Host lives on the Connection tab: what the tunnel makes of it is said on the Tunnel tab's line
+            // as it is typed, not first at Save.
+            ConnectionEditorProbe.Open(dialog, "Connection");
+            ConnectionEditorProbe.Type(dialog, "Host", "db-a,db-b");
+
+            Assert.True(TunnelProblem(dialog).IsVisible);
+            Assert.Equal("A Name tag holding a comma can't be looked up.", TunnelProblem(dialog).Text);
+
+            ConnectionEditorProbe.Type(dialog, "Host", "db-server");
+
+            Assert.False(TunnelProblem(dialog).IsVisible);
+            Assert.Equal("db-server", dialog.BuildConnection().Host);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    [Fact]
+    public Task A_saved_name_tag_lookup_loads_ticked_and_a_comma_in_host_refuses_the_save() => _ui.Run(() =>
+    {
+        var lookedUp = Bastion with { HostIsNameTag = true };
+        var dialog = ConnectionEditorProbe.Show(Saved("sqlserver", port: 1433) with { Host = "db-a,db-b", AwsTunnel = lookedUp });
+        var closed = false;
+        dialog.Closed += (_, _) => closed = true;
+        try
+        {
+            Assert.Equal(true, HostIsNameTagBox(dialog).IsChecked);
+            Assert.Equal(lookedUp, dialog.BuildConnection().AwsTunnel);
+            Assert.Equal("A Name tag holding a comma can't be looked up.", TunnelProblem(dialog).Text);
+
+            PressSave(dialog);
+
+            Assert.False(closed);
+            Assert.True(dialog.FindControl<TabItem>("TunnelTab")!.IsSelected);
+            Assert.Equal("A Name tag holding a comma can't be looked up.", TunnelProblem(dialog).Text);
+
+            // Said as it is typed: the Host edit on the Connection tab clears the Tunnel tab's line.
+            ConnectionEditorProbe.Open(dialog, "Connection");
+            ConnectionEditorProbe.Type(dialog, "Host", "db-server");
+            Assert.False(TunnelProblem(dialog).IsVisible);
+
+            PressSave(dialog);
+            Assert.True(closed);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    [Fact]
+    public Task A_saved_name_tag_lookup_with_a_blank_host_says_host_is_required() => _ui.Run(() =>
+    {
+        var dialog = ConnectionEditorProbe.Show(
+            Saved("sqlserver", port: 1433) with { Host = "", AwsTunnel = Bastion with { HostIsNameTag = true } });
+        var closed = false;
+        dialog.Closed += (_, _) => closed = true;
+        try
+        {
+            Assert.True(TunnelProblem(dialog).IsVisible);
+            Assert.Equal("Host is required: with the lookup on, it is the server instance's Name tag.", TunnelProblem(dialog).Text);
+
+            PressSave(dialog);
+
+            Assert.False(closed);
+            Assert.True(dialog.FindControl<TabItem>("TunnelTab")!.IsSelected);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    /// <summary>Elasticsearch still uses Host as a name through a tunnel (certificate, Host header), so a tag
+    /// there is not offered — and a ticked box is not saved for it.</summary>
+    [Fact]
+    public Task An_engine_that_uses_the_host_name_through_a_tunnel_is_not_offered_the_lookup_and_saves_it_off() => _ui.Run(() =>
+    {
+        var dialog = ShowOnAws();
+        try
+        {
+            ConnectionEditorProbe.Type(dialog, "AwsProfile", "work");
+            ConnectionEditorProbe.Type(dialog, "AwsBastionName", "db-bastion");
+            HostIsNameTagBox(dialog).IsChecked = true;
+            Pump(dialog);
+            Assert.True(dialog.BuildConnection().AwsTunnel!.HostIsNameTag);
+
+            ConnectionEditorProbe.Combo(dialog, "ProviderBox").SelectedIndex = Elasticsearch;
+            Pump(dialog);
+
+            Assert.True(Visible(dialog, "AwsFields"));
+            Assert.False(HostIsNameTagBox(dialog).IsVisible);
+            var built = dialog.BuildConnection();
+            Assert.Equal("elasticsearch", built.ProviderId);
+            Assert.Equal(new AwsTunnel { Profile = "work", BastionName = "db-bastion" }, built.AwsTunnel);
+            // Off, so a blank Host is no longer the tunnel's problem.
+            Assert.False(TunnelProblem(dialog).IsVisible);
+
+            // An engine whose driver only dials the loopback end is offered it again.
+            ConnectionEditorProbe.Combo(dialog, "ProviderBox").SelectedIndex = 1;
+            Pump(dialog);
+
+            Assert.True(HostIsNameTagBox(dialog).IsVisible);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
     [Fact]
     public Task A_sql_server_named_instance_behind_an_aws_tunnel_is_refused_at_save() => _ui.Run(() =>
     {

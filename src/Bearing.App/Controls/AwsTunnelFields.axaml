@@ -7,7 +7,7 @@
        {Key}Box too (OpenSearch has a RegionBox of its own). The 90px label column is the dialog's, so these
        boxes line up under its Tunnel picker. -->
   <StackPanel Spacing="8">
-    <Grid ColumnDefinitions="90,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+    <Grid ColumnDefinitions="90,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto">
       <TextBlock Grid.Row="0" Grid.Column="0" Text="AWS profile" VerticalAlignment="Center" TextWrapping="Wrap"/>
       <!-- Editable: the list is the config file's profiles, and a profile that lives only in the credentials
            file is not in it (§1.9c) but is still typeable. -->
@@ -28,6 +28,11 @@
       <TextBlock Grid.Row="4" Grid.Column="0" Text="Environment" VerticalAlignment="Center" Margin="0,6,0,0" TextWrapping="Wrap"/>
       <!-- A placeholder, not a suggestion: nothing is known about the account's tags. -->
       <TextBox   Grid.Row="4" Grid.Column="1" x:Name="AwsBastionEnvironmentBox" Margin="0,6,0,0" PlaceholderText="prod"/>
+
+      <!-- What Host on the Connection tab means through this tunnel (AwsTunnel.HostIsNameTag). Hidden, and built
+           as off, for an engine that still needs the host as a name through a tunnel (HostLookupOffered). -->
+      <CheckBox  Grid.Row="5" Grid.Column="1" x:Name="AwsHostIsNameTagBox" Margin="0,10,0,0"
+                 Content="Host is an EC2 Name tag — look up the server's private address"/>
     </Grid>
     <!-- Text is AwsTunnelForm.Note, set in code so there is one copy of the sentence. -->
     <TextBlock x:Name="AwsTunnelNote" TextWrapping="Wrap" Opacity="0.7" FontSize="12" Margin="90,0,0,0"/>

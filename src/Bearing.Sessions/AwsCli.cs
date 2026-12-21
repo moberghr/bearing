@@ -58,12 +58,47 @@ internal abstract record BastionLookup
     internal sealed record Failed(AwsCliProblem Problem) : BastionLookup;
 }
 
-/// <summary>The five things the Session Manager tunnel asks of the <c>aws</c> CLI. An interface so the
+/// <summary>
+/// What looking the server up by its <c>Name</c> tag found (<see cref="AwsTunnel.HostIsNameTag"/>). Five
+/// answers that stay five: nothing carries the tag, several instances do, the one that does has no address to
+/// forward to, and the call itself failed are each said in their own words — and none of them is ever turned
+/// into a server picked for the user.
+/// </summary>
+internal abstract record ServerLookup
+{
+    private ServerLookup()
+    {
+    }
+
+    /// <summary>Exactly one running instance carries the tag. <paramref name="Address"/> is its private IPv4
+    /// address, in the form the parser wrote it — never text the CLI printed that did not parse as one.</summary>
+    internal sealed record Found(string Address) : ServerLookup;
+
+    /// <summary>The call worked (exit 0) and printed no instance.</summary>
+    internal sealed record NoneMatched : ServerLookup;
+
+    /// <summary>More than one running instance carries the tag. None is chosen.</summary>
+    internal sealed record SeveralMatched(int Count) : ServerLookup;
+
+    /// <summary>One running instance carries the tag, and what the CLI printed for its private address is not
+    /// an IPv4 address.</summary>
+    internal sealed record NoAddress : ServerLookup;
+
+    /// <summary>The call itself failed.</summary>
+    internal sealed record Failed(AwsCliProblem Problem) : ServerLookup;
+}
+
+/// <summary>The six things the Session Manager tunnel asks of the <c>aws</c> CLI. An interface so the
 /// tunnel's retry, login and sharing rules are tested against a hand-rolled fake (§4.1).</summary>
 internal interface IAwsCli
 {
     /// <summary><c>aws ec2 describe-instances …</c> (30 s). Several ids → the lowest (ordinal) one.</summary>
     Task<BastionLookup> FindBastionAsync(AwsTunnel tunnel, CancellationToken ct);
+
+    /// <summary><c>aws ec2 describe-instances …</c> (30 s) for the running instances whose <c>Name</c> tag is
+    /// <paramref name="nameTag"/>, under the tunnel's profile and region. One instance → its private IPv4
+    /// address; several → their count, never one of them.</summary>
+    Task<ServerLookup> FindServerAsync(AwsTunnel tunnel, string nameTag, CancellationToken ct);
 
     /// <summary><c>aws sts get-caller-identity</c> (30 s). null = it worked.</summary>
     Task<AwsCliProblem?> CheckIdentityAsync(AwsTunnel tunnel, CancellationToken ct);
@@ -101,7 +136,8 @@ internal interface IAwsSession : IDisposable
 /// secret — the <c>aws</c> process resolves the profile itself (§1.9c). Arguments are handed over one by one
 /// (<see cref="ProcessStartInfo.ArgumentList"/>), never through a shell.
 /// <para>
-/// <b>What is kept of the CLI's output:</b> the bastion's instance id; whether an SSO setting was printed (not
+/// <b>What is kept of the CLI's output:</b> the bastion's instance id; for a Host looked up as a Name tag, the
+/// server's private IPv4 address (its instance id is only counted); whether an SSO setting was printed (not
 /// the setting); and, for a failure, one cause line, scrubbed. Nothing is logged. The session id the plugin
 /// prints is never returned: a line that still holds one gives no cause at all
 /// (<see cref="CauseLine"/>), and the captured lines are dropped as soon as the start is decided.
@@ -218,6 +254,22 @@ internal sealed class AwsCli : IAwsCli
         return LowestInstanceId(run.Out) is { } id ? new BastionLookup.Found(id) : new BastionLookup.NoneMatched();
     }
 
+    public async Task<ServerLookup> FindServerAsync(AwsTunnel tunnel, string nameTag, CancellationToken ct)
+    {
+        var run = await RunAsync(ServerLookupArguments(tunnel, nameTag), _callTimeout, ct).ConfigureAwait(false);
+        if (run.NotRun is { } kind)
+        {
+            return new ServerLookup.Failed(new AwsCliProblem(kind));
+        }
+        if (run.Exit != 0)
+        {
+            // As for the bastion: a failed call's stdout is never an answer, and never its cause.
+            return new ServerLookup.Failed(Classify([], Lines(run.Err)));
+        }
+
+        return ReadServerLookup(run.Out);
+    }
+
     public async Task<AwsCliProblem?> CheckIdentityAsync(AwsTunnel tunnel, CancellationToken ct)
     {
         var run = await RunAsync(IdentityArguments(tunnel), _callTimeout, ct).ConfigureAwait(false);
@@ -302,6 +354,21 @@ internal sealed class AwsCli : IAwsCli
 
         return WithProfile(arguments, tunnel);
     }
+
+    /// <summary>The server lookup: running instances whose <c>Name</c> tag is <paramref name="nameTag"/>, each as
+    /// its instance id and private IP address, as text. The bastion's <c>Environment</c> tag is the bastion's and
+    /// is not asked of the server. The tag is one argument, never a shell's to read — but a comma in it would
+    /// separate two values in this filter syntax (measured), which is why the connect recipe refuses one. Pure.</summary>
+    internal static IReadOnlyList<string> ServerLookupArguments(AwsTunnel tunnel, string nameTag)
+        => WithProfile(
+            [
+                "ec2", "describe-instances", "--filters",
+                $"Name=tag:Name,Values={nameTag.Trim()}",
+                "Name=instance-state-name,Values=running",
+                "--query", "Reservations[].Instances[].[InstanceId,PrivateIpAddress]",
+                "--output", "text",
+            ],
+            tunnel);
 
     /// <summary><c>sts get-caller-identity</c> under the tunnel's profile (and region, when set). Pure.</summary>
     internal static IReadOnlyList<string> IdentityArguments(AwsTunnel tunnel)
@@ -391,6 +458,41 @@ internal sealed class AwsCli : IAwsCli
             .Where(token => InstanceId.IsMatch(token))
             .Order(StringComparer.Ordinal)
             .FirstOrDefault();
+
+    /// <summary>
+    /// What the server lookup's text output says: one line per instance, its id and its private IP address
+    /// (measured: <c>i-0…&lt;TAB&gt;10.0.0.5</c>, nothing at all when no instance matched). A line counts only when
+    /// it starts with something of an instance id's shape. None → <see cref="ServerLookup.NoneMatched"/>; more
+    /// than one → <see cref="ServerLookup.SeveralMatched"/> with the count; one → its address when that is a
+    /// dotted-quad IPv4 address, else <see cref="ServerLookup.NoAddress"/>. So nothing else the CLI printed can
+    /// become the host a session forwards to. Pure.
+    /// </summary>
+    internal static ServerLookup ReadServerLookup(string output)
+    {
+        var instances = output.Split('\n')
+            .Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Where(tokens => tokens.Length > 0 && InstanceId.IsMatch(tokens[0]))
+            .ToList();
+
+        return instances.Count switch
+        {
+            0 => new ServerLookup.NoneMatched(),
+            1 => instances[0].Length > 1 && Ipv4(instances[0][1]) is { } address
+                ? new ServerLookup.Found(address)
+                : new ServerLookup.NoAddress(),
+            _ => new ServerLookup.SeveralMatched(instances.Count),
+        };
+    }
+
+    /// <summary><paramref name="text"/> as an IPv4 address in its canonical form, or null. Four dotted parts
+    /// are required first: <see cref="IPAddress.TryParse(string?, out IPAddress?)"/> alone reads <c>1</c> as
+    /// <c>0.0.0.1</c>.</summary>
+    private static string? Ipv4(string text)
+        => text.Split('.').Length == 4
+           && IPAddress.TryParse(text, out var address)
+           && address.AddressFamily == AddressFamily.InterNetwork
+            ? address.ToString()
+            : null;
 
     /// <summary>What <c>aws configure get</c> answered: true = it printed a value; false = the profile has no
     /// such setting (exit 0 or 1 with nothing on either stream — measured for a profile without the key);

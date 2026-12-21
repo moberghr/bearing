@@ -211,6 +211,7 @@ public class AwsTunnelSessionTests
         { "bastion name", Tunnel with { BastionName = "other-bastion" } },
         { "environment", Tunnel with { BastionEnvironment = "staging" } },
         { "no environment", Tunnel with { BastionEnvironment = null } },
+        { "host looked up as a name tag", Tunnel with { HostIsNameTag = true } },
         { "no tunnel at all", null },
     };
 

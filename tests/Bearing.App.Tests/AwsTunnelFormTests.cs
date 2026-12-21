@@ -147,6 +147,57 @@ public class AwsTunnelFormTests
         Assert.Null(AwsTunnelForm.RegionFill("eu-west-1", lastFill: "eu-west-1", profileRegion: "eu-west-1"));
     }
 
+    // ---- Host as an EC2 Name tag ---------------------------------------------------------------------
+
+    private static readonly AwsTunnel ByTag = Complete with { HostIsNameTag = true };
+
+    [Fact]
+    public void The_host_lookup_is_built_from_its_box_and_is_off_unless_it_is_ticked()
+    {
+        Assert.False(AwsTunnelForm.Build("work", null, "db-bastion", null).HostIsNameTag);
+        Assert.Equal(
+            new AwsTunnel { Profile = "work", BastionName = "db-bastion", HostIsNameTag = true },
+            AwsTunnelForm.Build(" work ", "", " db-bastion ", " ", hostIsNameTag: true));
+    }
+
+    [Theory]
+    [InlineData("db-server")]
+    // A tag, not a host: a backslash in it names no SQL Server instance.
+    [InlineData(@"db\server")]
+    public void With_the_lookup_on_a_host_that_can_be_asked_for_as_a_tag_has_no_problem(string host)
+        => Assert.Null(AwsTunnelForm.Problem(ByTag, host));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void With_the_lookup_on_a_blank_host_is_a_problem(string? host)
+        => Assert.Equal("Host is required: with the lookup on, it is the server instance's Name tag.",
+            AwsTunnelForm.Problem(ByTag, host));
+
+    /// <summary>The same two things the connect would refuse (<c>ConnectionFactoryBuilder</c>), said before a
+    /// save: the CLI's filter syntax reads a comma as "or".</summary>
+    [Fact]
+    public void With_the_lookup_on_a_comma_in_the_host_is_a_problem()
+        => Assert.Equal("A Name tag holding a comma can't be looked up.", AwsTunnelForm.Problem(ByTag, "db-a,db-b"));
+
+    [Fact]
+    public void A_missing_profile_or_bastion_is_named_before_what_is_wrong_with_the_tag()
+    {
+        Assert.Equal("AWS profile is required.", AwsTunnelForm.Problem(ByTag with { Profile = "" }, ""));
+        Assert.Equal("Bastion Name tag is required.", AwsTunnelForm.Problem(ByTag with { BastionName = "" }, "db-a,db-b"));
+    }
+
+    /// <summary>What the box means, when the lookup happens and what it does not find — pinned like the rest of
+    /// the note.</summary>
+    [Fact]
+    public void The_note_says_what_a_name_tag_in_host_does_and_that_it_finds_ec2_instances_only()
+    {
+        Assert.Contains("With \"Host is an EC2 Name tag\" on, Host is the server instance's Name tag instead", AwsTunnelForm.Note);
+        Assert.Contains("each time a session starts, Bearing looks up the one running instance that has it", AwsTunnelForm.Note);
+        Assert.Contains("forwards to its private IP address (EC2 instances only — not RDS)", AwsTunnelForm.Note);
+    }
+
     // ---- The note ------------------------------------------------------------------------------------
 
     /// <summary>The note's facts (spec Behaviour 12, decision D9). Pinned so a rewording that drops one — or

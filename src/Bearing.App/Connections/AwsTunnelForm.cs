@@ -15,11 +15,16 @@ public static class AwsTunnelForm
     /// The note under the fields. One copy, here, so the sentence the dialog shows is the one the tests read.
     /// It says what Bearing does and what it needs; the login sentence names the condition that is checked (the
     /// profile has SSO settings) and never promises a login for a profile with stored keys, which gets none.
+    /// The lookup sentence says when the address is looked up (each session start) and what is found (one
+    /// running EC2 instance) — and that a managed database is not one.
     /// </summary>
     public const string Note =
         "Host and Port on the Connection tab are the server as the bastion sees it. Bearing finds the running "
         + "bastion instance by its Name tag — and its Environment tag, when one is given — and opens a Session "
-        + "Manager port-forwarding session through it. With no Region, the AWS CLI uses the profile's own. "
+        + "Manager port-forwarding session through it. With \"Host is an EC2 Name tag\" on, Host is the server "
+        + "instance's Name tag instead: each time a session starts, Bearing looks up the one running instance that "
+        + "has it and forwards to its private IP address (EC2 instances only — not RDS). "
+        + "With no Region, the AWS CLI uses the profile's own. "
         + "Needs AWS CLI v2 and the Session Manager plugin. When the AWS login has expired and the profile has "
         + "SSO settings, Bearing runs `aws sso login`, which opens the browser; a profile with stored keys is "
         + "never sent to a login. Verify Full through a tunnel checks 127.0.0.1 on PostgreSQL, SQL Server and MySQL.";
@@ -27,25 +32,36 @@ public static class AwsTunnelForm
     /// <summary>The tunnel the boxes describe: every value trimmed, a blank Region or Environment tag left out
     /// (null — the CLI resolves the region; the bastion is found by its Name tag alone). A blank Profile or
     /// Name tag is built as blank, not refused: <see cref="Problem"/> says what is missing.</summary>
-    public static AwsTunnel Build(string? profile, string? region, string? bastionName, string? bastionEnvironment)
+    /// <param name="hostIsNameTag">The "Host is an EC2 Name tag" box (<see cref="AwsTunnel.HostIsNameTag"/>).</param>
+    public static AwsTunnel Build(string? profile, string? region, string? bastionName, string? bastionEnvironment,
+        bool hostIsNameTag = false)
         => new()
         {
             Profile = (profile ?? "").Trim(),
             Region = AwsTunnel.Optional(region),
             BastionName = (bastionName ?? "").Trim(),
             BastionEnvironment = AwsTunnel.Optional(bastionEnvironment),
+            HostIsNameTag = hostIsNameTag,
         };
 
     /// <summary>What the chosen AWS tunnel is missing, or null when it can be saved — and null for no AWS tunnel
     /// at all. <paramref name="databaseHost"/> is the Connection tab's host: a SQL Server named instance
     /// (<c>host\instance</c>) can't be reached through a port forward
-    /// (<see cref="ConnectionEndpoint.IsNamedInstance"/>). Save refuses while there is one.</summary>
+    /// (<see cref="ConnectionEndpoint.IsNamedInstance"/>). With <see cref="AwsTunnel.HostIsNameTag"/> on, the
+    /// host is a tag instead: it must be there, and it cannot hold a comma — the two things the connect would
+    /// refuse (<c>ConnectionFactoryBuilder</c>) — and it names no instance. Save refuses while there is one.</summary>
     public static string? Problem(AwsTunnel? tunnel, string? databaseHost = null)
         => tunnel is null ? null
            : string.IsNullOrWhiteSpace(tunnel.Profile) ? "AWS profile is required."
            : string.IsNullOrWhiteSpace(tunnel.BastionName) ? "Bastion Name tag is required."
+           : tunnel.HostIsNameTag ? NameTagProblem(databaseHost)
            : ConnectionEndpoint.IsNamedInstance(databaseHost)
                ? "A SQL Server named instance can't be reached through an AWS Session Manager tunnel — use the server's host and the instance's port."
+           : null;
+
+    private static string? NameTagProblem(string? host)
+        => string.IsNullOrWhiteSpace(host) ? "Host is required: with the lookup on, it is the server instance's Name tag."
+           : host.Contains(',') ? "A Name tag holding a comma can't be looked up."
            : null;
 
     /// <summary>

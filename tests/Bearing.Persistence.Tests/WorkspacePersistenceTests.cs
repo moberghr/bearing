@@ -261,6 +261,18 @@ public class WorkspacePersistenceTests : IDisposable
             BastionEnvironment = "prod",
         };
         var minimal = new AwsTunnel { Profile = "dev", BastionName = "dev-bastion" };
+        var lookedUp = new AwsTunnel { Profile = "dev", BastionName = "dev-bastion", HostIsNameTag = true };
+        created.Manifest.Connections.Add(new ConnectionInfo
+        {
+            Id = Guid.NewGuid(),
+            Name = "looked up",
+            ProviderId = "sqlserver",
+            Host = "db-server",
+            Port = 1433,
+            Database = "app",
+            User = "svc",
+            AwsTunnel = lookedUp,
+        });
         created.Manifest.Connections.Add(new ConnectionInfo
         {
             Id = Guid.NewGuid(),
@@ -298,10 +310,25 @@ public class WorkspacePersistenceTests : IDisposable
         var byName = reopened.Manifest.Connections.ToDictionary(c => c.Name);
         Assert.Equal(full, byName["full"].AwsTunnel);
         Assert.Equal(minimal, byName["minimal"].AwsTunnel);
+        Assert.False(byName["minimal"].AwsTunnel!.HostIsNameTag);
+        Assert.Equal(lookedUp, byName["looked up"].AwsTunnel);
+        Assert.True(byName["looked up"].AwsTunnel!.HostIsNameTag);
         Assert.Null(byName["minimal"].AwsTunnel!.Region);
         Assert.Null(byName["minimal"].AwsTunnel!.BastionEnvironment);
         Assert.Null(byName["direct"].AwsTunnel);
         Assert.Null(byName["full"].SshTunnel);
+
+        // A tunnel saved before HostIsNameTag existed: it loads with the lookup off, Host used as written.
+        var savedPath = Path.Combine(dir, "project.json");
+        var saved = await File.ReadAllTextAsync(savedPath);
+        Assert.Matches(@"""hostIsNameTag"":\s*true", saved);
+        var older = System.Text.RegularExpressions.Regex.Replace(saved, @",\s*""hostIsNameTag"":\s*(true|false)", "");
+        Assert.DoesNotContain("hostIsNameTag", older);
+        await File.WriteAllTextAsync(savedPath, older);
+        var olderTunnels = (await store.OpenAsync(dir, CancellationToken.None)).Manifest.Connections
+            .Where(c => c.AwsTunnel is not null).ToList();
+        Assert.Equal(3, olderTunnels.Count);
+        Assert.All(olderTunnels, c => Assert.False(c.AwsTunnel!.HostIsNameTag));
 
         // A manifest that has never heard of the property: every line naming it is dropped from a project
         // whose only connection has none.

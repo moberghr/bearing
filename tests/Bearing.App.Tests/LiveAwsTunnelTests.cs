@@ -17,8 +17,11 @@ namespace Bearing.App.Tests;
 /// <item><c>BEARING_TEST_AWS_TUNNEL_TARGET_HOST</c> / <c>_TARGET_PORT</c> — a server as the bastion sees it</item>
 /// <item><c>BEARING_TEST_AWS_TUNNEL_TARGET_PROTOCOL</c> — optional; <c>tds</c> when the target is a SQL
 /// Server, so "reaches the target" is proven by a reply (see the test)</item>
+/// <item><c>BEARING_TEST_AWS_TUNNEL_TARGET_NAME</c> — optional; the <c>Name</c> tag of the EC2 instance the
+/// target runs on, for the test that looks Host up as a tag (it skips without it)</item>
 /// </list>
-/// Each test opens and ends real sessions (three in all, two of them for a host that does not resolve). The
+/// Each test opens and ends real sessions (four in all, two of them for a host that does not resolve; the
+/// unknown-tag test starts none). The
 /// profile's login must be valid. The tests never ask as the user, but they are ordinary automatic connects on
 /// a fresh <see cref="AwsTunnels"/> with no cooldown stamp: with an expired SSO profile one would run
 /// <c>aws sso login</c> and open the browser. A stored-key profile is never sent to a login.
@@ -89,6 +92,36 @@ public class LiveAwsTunnelTests
         Assert.False(await AcceptsAsync(port), $"127.0.0.1:{port} still accepts connections after the last lease was disposed");
     }
 
+    /// <summary>Connect through the loopback port and say what that shows about the far end.</summary>
+    private static async Task ReachesAsync(int local, string target, CancellationToken ct)
+    {
+        using var client = new TcpClient();
+        await client.ConnectAsync("127.0.0.1", local, ct);
+        if (string.Equals(Env("TARGET_PROTOCOL"), "tds", StringComparison.OrdinalIgnoreCase))
+        {
+            // Reaching the target, proven: a SQL Server answers a pre-login packet with a tabular
+            // response (type 0x04). Only the server can have sent that.
+            var stream = client.GetStream();
+            await stream.WriteAsync(TdsPreLogin, ct);
+            var reply = new byte[8];
+            using var answer = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            answer.CancelAfter(TimeSpan.FromSeconds(15));
+            await stream.ReadExactlyAsync(reply, answer.Token);
+            Assert.Equal(0x04, reply[0]);
+        }
+        else
+        {
+            // Without a declared protocol nothing can be sent that every server answers, so this is
+            // the weaker statement — the far end did not close the connection within 2 s. It does
+            // NOT prove the target was reached: Session Manager accepts on the loopback port whatever
+            // lies behind it, and what it does when the bastion cannot reach the target was not
+            // measured. Set BEARING_TEST_AWS_TUNNEL_TARGET_PROTOCOL=tds for a SQL Server target.
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            var closedByFarEnd = client.Client.Poll(0, SelectMode.SelectRead) && client.Available == 0;
+            Assert.False(closedByFarEnd, $"the connection through the tunnel to {target} was closed by the far end");
+        }
+    }
+
     /// <summary>SC12: a session opens, a TCP connection through its loopback port reaches the target, a second
     /// lease shares the session, and the last dispose leaves nothing listening.</summary>
     [SkippableFact]
@@ -105,33 +138,7 @@ public class LiveAwsTunnelTests
             Assert.Equal(new TunnelEndpoint("127.0.0.1", local), first.Endpoint);
             Assert.True(first.IsAlive);
 
-            using (var client = new TcpClient())
-            {
-                await client.ConnectAsync("127.0.0.1", local, bound.Token);
-                if (string.Equals(Env("TARGET_PROTOCOL"), "tds", StringComparison.OrdinalIgnoreCase))
-                {
-                    // Reaching the target, proven: a SQL Server answers a pre-login packet with a tabular
-                    // response (type 0x04). Only the server can have sent that.
-                    var stream = client.GetStream();
-                    await stream.WriteAsync(TdsPreLogin, bound.Token);
-                    var reply = new byte[8];
-                    using var answer = CancellationTokenSource.CreateLinkedTokenSource(bound.Token);
-                    answer.CancelAfter(TimeSpan.FromSeconds(15));
-                    await stream.ReadExactlyAsync(reply, answer.Token);
-                    Assert.Equal(0x04, reply[0]);
-                }
-                else
-                {
-                    // Without a declared protocol nothing can be sent that every server answers, so this is
-                    // the weaker statement — the far end did not close the connection within 2 s. It does
-                    // NOT prove the target was reached: Session Manager accepts on the loopback port whatever
-                    // lies behind it, and what it does when the bastion cannot reach the target was not
-                    // measured. Set BEARING_TEST_AWS_TUNNEL_TARGET_PROTOCOL=tds for a SQL Server target.
-                    await Task.Delay(TimeSpan.FromSeconds(2), bound.Token);
-                    var closedByFarEnd = client.Client.Poll(0, SelectMode.SelectRead) && client.Available == 0;
-                    Assert.False(closedByFarEnd, $"the connection through the tunnel to {host}:{port} was closed by the far end");
-                }
-            }
+            await ReachesAsync(local, $"{host}:{port}", bound.Token);
 
             var second = await tunnels.OpenAsync(info, host, port, userAsked: false, bound.Token);
             Assert.Equal(local, second.LocalPort);
@@ -169,6 +176,56 @@ public class LiveAwsTunnelTests
         Assert.StartsWith("AWS Session Manager for 'live': The session did not start", ex.Message);
         Assert.Contains(NoSuchHost, ex.Message);
         Assert.DoesNotContain("SessionId", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, tunnels.OpenSessionCount);
+    }
+
+    /// <summary>Host as an EC2 Name tag against the real CLI: the lookup finds the one running instance carrying
+    /// the tag and the session forwards to its private address. That the far end is the server is proven only
+    /// with <c>_TARGET_PROTOCOL=tds</c> (see <see cref="ReachesAsync"/>).</summary>
+    [SkippableFact]
+    public async Task A_host_that_is_a_name_tag_is_looked_up_and_the_session_reaches_the_server()
+    {
+        var (info, _, port) = Target();
+        var tag = Env("TARGET_NAME");
+        Skip.If(tag is null, "No server Name tag to look up — set BEARING_TEST_AWS_TUNNEL_TARGET_NAME.");
+        var byTag = info with { Host = tag!, AwsTunnel = info.AwsTunnel! with { HostIsNameTag = true } };
+        var tunnels = new AwsTunnels();
+        using var bound = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+
+        var handle = await tunnels.OpenAsync(byTag, tag!, port, userAsked: false, bound.Token);
+        var local = handle.LocalPort;
+        try
+        {
+            Assert.True(handle.IsAlive);
+            await ReachesAsync(local, $"the instance tagged Name={tag}, port {port}", bound.Token);
+        }
+        finally
+        {
+            await handle.DisposeAsync();
+        }
+
+        Assert.Equal(0, tunnels.OpenSessionCount);
+        await UntilRefusedAsync(local);
+    }
+
+    /// <summary>The real CLI's answer for a tag no running instance carries (exit 0, nothing printed) is "none":
+    /// its own sentence, and no session is started.</summary>
+    [SkippableFact]
+    public async Task A_name_tag_no_running_instance_carries_fails_in_its_own_words_and_starts_no_session()
+    {
+        var (info, _, port) = Target();
+        const string NoSuchTag = "bearing-no-such-instance";
+        var byTag = info with { Host = NoSuchTag, AwsTunnel = info.AwsTunnel! with { HostIsNameTag = true } };
+        var tunnels = new AwsTunnels();
+        using var bound = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(
+            () => tunnels.OpenAsync(byTag, NoSuchTag, port, userAsked: false, bound.Token));
+
+        Assert.Equal(
+            "AWS Session Manager for 'live': No running instance has the tag Name=bearing-no-such-instance. "
+            + "Host is looked up as an EC2 Name tag for this connection.",
+            ex.Message);
         Assert.Equal(0, tunnels.OpenSessionCount);
     }
 }
