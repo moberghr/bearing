@@ -169,10 +169,15 @@ internal static class ConnectionFactoryBuilder
         }
         switch (AwsTunnels.FlawInNameTag(info.Host))
         {
+            case null:
+                return;
             case AwsTunnels.NameTagFlaw.Blank:
                 throw new ConnectionFailedException($"{lead}, and Host is blank.");
             case AwsTunnels.NameTagFlaw.Comma:
                 throw new ConnectionFailedException($"{lead}, and a Name tag holding a comma can't be looked up.");
+            default:
+                // A flaw added to the rule later is still a refusal here, never a tag passed on to the lookup.
+                throw new ConnectionFailedException($"{lead}, and Host can't be looked up as a Name tag.");
         }
     }
 

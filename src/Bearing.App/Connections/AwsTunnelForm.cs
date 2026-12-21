@@ -63,9 +63,11 @@ public static class AwsTunnelForm
     private static string? NameTagProblem(string? host)
         => AwsTunnels.FlawInNameTag(host) switch
         {
+            null => null,
             AwsTunnels.NameTagFlaw.Blank => "Host is required: with the lookup on, it is the server instance's Name tag.",
             AwsTunnels.NameTagFlaw.Comma => "A Name tag holding a comma can't be looked up.",
-            _ => null,
+            // A flaw added to the rule later is still a problem here: Save never accepts what the connect refuses.
+            _ => "Host can't be looked up as a Name tag.",
         };
 
     /// <summary>

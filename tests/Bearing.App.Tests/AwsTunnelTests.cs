@@ -967,6 +967,35 @@ public class AwsTunnelTests
         Assert.Empty(cli.Calls);
     }
 
+    /// <summary>The rule has one copy and two readers. Every flaw it can name must be a shown problem in the
+    /// dialog and a refusal at connect — a flaw added later with no sample here fails this test first.</summary>
+    [Fact]
+    public async Task Every_flaw_the_name_tag_rule_can_name_is_a_problem_in_the_dialog_and_a_refusal_at_connect()
+    {
+        var samples = new Dictionary<AwsTunnels.NameTagFlaw, string>
+        {
+            [AwsTunnels.NameTagFlaw.Blank] = "  ",
+            [AwsTunnels.NameTagFlaw.Comma] = "db-a,db-b",
+        };
+
+        foreach (var flaw in Enum.GetValues<AwsTunnels.NameTagFlaw>())
+        {
+            Assert.True(samples.TryGetValue(flaw, out var host), $"No sample Host for {flaw}.");
+            Assert.Equal(flaw, AwsTunnels.FlawInNameTag(host));
+
+            Assert.NotNull(Bearing.App.Connections.AwsTunnelForm.Problem(ByTag, host));
+
+            var cli = new FakeAwsCli();
+            await Assert.ThrowsAsync<ConnectionFailedException>(() => ConnectionFactoryBuilder.RouteAsync(
+                Resolver(cli), new ProviderRegistry().Get("postgres"), TagConn() with { Host = host! }, default));
+            Assert.Empty(cli.Calls);
+        }
+
+        // And what the rule passes, both readers pass.
+        Assert.Null(AwsTunnels.FlawInNameTag("db-server"));
+        Assert.Null(Bearing.App.Connections.AwsTunnelForm.Problem(ByTag, "db-server"));
+    }
+
     /// <summary>Only the engines whose tunnel factory keeps the real host answer the flag; with the lookup off
     /// they are routed as before.</summary>
     [Fact]
