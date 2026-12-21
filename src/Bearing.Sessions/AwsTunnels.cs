@@ -50,6 +50,27 @@ public sealed class AwsTunnels
     /// <summary>How long after a failed <c>aws sso login</c> an automatic connect runs none for that profile.</summary>
     public static readonly TimeSpan LoginCooldown = TimeSpan.FromMinutes(5);
 
+    /// <summary>What makes a Host unusable as an EC2 Name tag (<see cref="AwsTunnel.HostIsNameTag"/>).</summary>
+    public enum NameTagFlaw
+    {
+        /// <summary>There is no tag to ask for.</summary>
+        Blank,
+
+        /// <summary>The CLI's filter syntax separates values at a comma (measured), so two tags would be asked
+        /// for and an instance carrying either could be the answer.</summary>
+        Comma,
+    }
+
+    /// <summary>
+    /// Why <paramref name="host"/> cannot be asked for as an EC2 Name tag, or null when it can. The one copy of
+    /// the rule: the dialog says it before a save and the connect recipe refuses it before any <c>aws</c> call,
+    /// each in its own sentence — so a tag the dialog accepts is never one the connect refuses.
+    /// </summary>
+    public static NameTagFlaw? FlawInNameTag(string? host)
+        => string.IsNullOrWhiteSpace(host) ? NameTagFlaw.Blank
+           : host.Contains(',') ? NameTagFlaw.Comma
+           : null;
+
     private readonly IAwsCli _cli;
     private readonly Func<DateTimeOffset> _now;
     private readonly Func<int> _freePort;
@@ -240,8 +261,11 @@ public sealed class AwsTunnels
                     return new Attempt(null, null, AttemptStep.SeveralServers, several.Count);
                 case ServerLookup.NoAddress:
                     return new Attempt(null, null, AttemptStep.ServerNoAddress);
-                default:
+                case ServerLookup.NoneMatched:
                     return new Attempt(null, null, AttemptStep.NoServer);
+                default:
+                    // Every answer has its own arm: one added later must not read as "no instance has the tag".
+                    throw new InvalidOperationException("The server lookup gave an answer this version does not know.");
             }
         }
 

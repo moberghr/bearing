@@ -154,9 +154,8 @@ internal static class ConnectionFactoryBuilder
     /// <list type="bullet">
     /// <item>An engine that still uses Host as a name through a tunnel (<see cref="IDbProvider.TunnelUsesHostName"/>):
     /// a tag is not the name its certificate, <c>Host</c> header or signature is for.</item>
-    /// <item>A blank Host: there is no tag to ask for.</item>
-    /// <item>A comma: the CLI's filter syntax separates values at one (measured), so two tags would be asked
-    /// for and an instance carrying either could be the answer.</item>
+    /// <item>A blank Host, or one holding a comma: <see cref="AwsTunnels.FlawInNameTag"/>, the one copy of
+    /// that rule, which the dialog asks too.</item>
     /// </list>
     /// </summary>
     private static void RequireUsableNameTag(IDbProvider provider, ConnectionInfo info)
@@ -168,13 +167,12 @@ internal static class ConnectionFactoryBuilder
                 $"{lead}, which {provider.DisplayName} connections can't use through a tunnel: they need the server's "
                 + "own host name for the certificate and the request. Turn the lookup off and give the host.");
         }
-        if (string.IsNullOrWhiteSpace(info.Host))
+        switch (AwsTunnels.FlawInNameTag(info.Host))
         {
-            throw new ConnectionFailedException($"{lead}, and Host is blank.");
-        }
-        if (info.Host.Contains(','))
-        {
-            throw new ConnectionFailedException($"{lead}, and a Name tag holding a comma can't be looked up.");
+            case AwsTunnels.NameTagFlaw.Blank:
+                throw new ConnectionFailedException($"{lead}, and Host is blank.");
+            case AwsTunnels.NameTagFlaw.Comma:
+                throw new ConnectionFailedException($"{lead}, and a Name tag holding a comma can't be looked up.");
         }
     }
 

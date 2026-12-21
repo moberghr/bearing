@@ -59,10 +59,14 @@ public static class AwsTunnelForm
                ? "A SQL Server named instance can't be reached through an AWS Session Manager tunnel — use the server's host and the instance's port."
            : null;
 
+    /// <summary>The connect recipe's own rule (<see cref="AwsTunnels.FlawInNameTag"/>), in the dialog's words.</summary>
     private static string? NameTagProblem(string? host)
-        => string.IsNullOrWhiteSpace(host) ? "Host is required: with the lookup on, it is the server instance's Name tag."
-           : host.Contains(',') ? "A Name tag holding a comma can't be looked up."
-           : null;
+        => AwsTunnels.FlawInNameTag(host) switch
+        {
+            AwsTunnels.NameTagFlaw.Blank => "Host is required: with the lookup on, it is the server instance's Name tag.",
+            AwsTunnels.NameTagFlaw.Comma => "A Name tag holding a comma can't be looked up.",
+            _ => null,
+        };
 
     /// <summary>
     /// What a change of profile writes into the Region box, or null to leave the box alone.

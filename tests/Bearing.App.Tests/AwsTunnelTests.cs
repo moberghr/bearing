@@ -772,6 +772,25 @@ public class AwsTunnelTests
         Assert.Equal("session i-0aaa 10.0.0.9:5432 -> 40001", cli.Calls[^1]);
     }
 
+    /// <summary>The first attempt found an address and its session did not start; by the retry the instance
+    /// had been replaced. The retry asks again and forwards to what it is told now — never to what the first
+    /// attempt found.</summary>
+    [Fact]
+    public async Task The_retry_after_a_failed_session_start_looks_the_server_up_again_and_uses_the_new_address()
+    {
+        var cli = new FakeAwsCli();
+        cli.Servers.Enqueue(new ServerLookup.Found("10.0.0.5"));
+        cli.Servers.Enqueue(new ServerLookup.Found("10.0.0.9"));
+        cli.Starts.Enqueue(new AwsCliProblem(AwsCliProblemKind.Other, "could not reach the target"));
+        var tunnels = new AwsTunnels(cli, freePort: () => 40001);
+
+        await using var handle = await OpenByTag(tunnels, TagConn());
+
+        Assert.Equal(["lookup", "server", "session", "identity", "lookup", "server", "session"], cli.Steps);
+        Assert.Equal("session i-0aaa 10.0.0.5:5432 -> 40001", cli.Calls[2]);
+        Assert.Equal("session i-0aaa 10.0.0.9:5432 -> 40001", cli.Calls[^1]);
+    }
+
     [Fact]
     public async Task The_same_host_text_read_as_a_tag_and_read_as_a_host_never_share_a_session()
     {

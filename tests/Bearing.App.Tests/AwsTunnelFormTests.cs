@@ -181,6 +181,22 @@ public class AwsTunnelFormTests
     public void With_the_lookup_on_a_comma_in_the_host_is_a_problem()
         => Assert.Equal("A Name tag holding a comma can't be looked up.", AwsTunnelForm.Problem(ByTag, "db-a,db-b"));
 
+    /// <summary>A comma is only a problem in a tag: with the lookup off Host is a host, used as written.</summary>
+    [Fact]
+    public void With_the_lookup_off_a_comma_in_the_host_is_not_the_tunnels_problem()
+        => Assert.Null(AwsTunnelForm.Problem(Complete, "db-a,db-b"));
+
+    /// <summary>The dialog and the connect recipe ask one rule, so what the dialog accepts the connect does not
+    /// refuse.</summary>
+    [Theory]
+    [InlineData(null, "Blank")]
+    [InlineData("  ", "Blank")]
+    [InlineData("db-a,db-b", "Comma")]
+    [InlineData("db-server", null)]
+    [InlineData(@"db\server", null)]
+    public void The_one_name_tag_rule_says_what_is_wrong_with_a_host(string? host, string? flaw)
+        => Assert.Equal(flaw, Bearing.Sessions.AwsTunnels.FlawInNameTag(host)?.ToString());
+
     [Fact]
     public void A_missing_profile_or_bastion_is_named_before_what_is_wrong_with_the_tag()
     {

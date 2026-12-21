@@ -164,7 +164,7 @@ public class AwsCliTests
     [Theory]
     // As measured: the id, a tab, the address, CRLF.
     [InlineData("i-0aaa\t10.0.0.5\r\n", "found 10.0.0.5")]
-    [InlineData("i-0123456789abcdef0 172.31.139.85\n", "found 172.31.139.85")]
+    [InlineData("i-0123456789abcdef0 192.168.20.7\n", "found 192.168.20.7")]
     // Nothing printed, or nothing that is an instance.
     [InlineData("", "none")]
     [InlineData("\r\n", "none")]
@@ -180,6 +180,8 @@ public class AwsCliTests
     [InlineData("i-0aaa\t10.0.5\r\n", "no address")]
     [InlineData("i-0aaa\tdb.internal\r\n", "no address")]
     [InlineData("i-0aaa\tfd00::5\r\n", "no address")]
+    // Four dotted parts that parse — as an IPv6 address. Only the address family tells it apart.
+    [InlineData("i-0aaa\t::ffff:10.0.0.5\r\n", "no address")]
     [InlineData("i-0aaa\t10.0.0.5;x\r\n", "no address")]
     public void The_server_lookups_output_is_one_address_or_a_typed_absence(string output, string expected)
         => Assert.Equal(expected, Said(AwsCli.ReadServerLookup(output)));

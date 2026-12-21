@@ -1017,6 +1017,37 @@ public class ConnectionEditorTests
         finally { ConnectionEditorProbe.Close(dialog); }
     });
 
+    /// <summary>The control alone: withdrawing the offer changes what a ticked box builds, so it is reported
+    /// as an edit — the dialog then re-reads the tunnel and what it is missing. An unticked box builds the same
+    /// either way and reports nothing.</summary>
+    [Fact]
+    public Task Withdrawing_the_host_lookup_from_a_ticked_box_builds_it_off_and_reports_the_change() => _ui.Run(() =>
+    {
+        var fields = new AwsTunnelFields();
+        var changes = 0;
+        fields.Changed += (_, _) => changes++;
+
+        fields.Load(Bastion);
+        fields.HostLookupOffered = false;
+        Assert.Equal(0, changes);
+        fields.HostLookupOffered = true;
+        Assert.Equal(0, changes);
+
+        fields.Load(Bastion with { HostIsNameTag = true });
+        Assert.Equal(0, changes);
+        Assert.True(fields.Tunnel.HostIsNameTag);
+
+        fields.HostLookupOffered = false;
+
+        Assert.Equal(1, changes);
+        Assert.Equal(Bastion, fields.Tunnel);
+
+        fields.HostLookupOffered = true;
+
+        Assert.Equal(2, changes);
+        Assert.True(fields.Tunnel.HostIsNameTag);
+    });
+
     [Fact]
     public Task A_saved_name_tag_lookup_with_a_blank_host_says_host_is_required() => _ui.Run(() =>
     {
@@ -1059,7 +1090,6 @@ public class ConnectionEditorTests
             var built = dialog.BuildConnection();
             Assert.Equal("elasticsearch", built.ProviderId);
             Assert.Equal(new AwsTunnel { Profile = "work", BastionName = "db-bastion" }, built.AwsTunnel);
-            // Off, so a blank Host is no longer the tunnel's problem.
             Assert.False(TunnelProblem(dialog).IsVisible);
 
             // An engine whose driver only dials the loopback end is offered it again.
