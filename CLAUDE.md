@@ -7,7 +7,6 @@
 - The files in `.claude/rules/` load by themselves when you open a file that matches their `paths:`. Only `security.md` and
   `git-workflow.md` load in every session.
 - `.claude/references/` is never loaded by itself. Open what you need.
-- A hook in `.claude/settings.json` fixes the whitespace of each `.cs` file after you edit it.
 
 ### Skill Routing
 
