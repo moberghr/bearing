@@ -1,3 +1,10 @@
+---
+paths:
+  - "tests/**"
+  - "build/test-*.sh"
+  - ".github/workflows/ci.yml"
+---
+
 # Testing Rules (§4.x)
 
 xUnit across `tests/Bearing.{App,Cli,Data,Persistence,Sql,Updates}.Tests` (+ `tests/Shared`).
@@ -60,7 +67,7 @@ Assert observable behaviour, not "does not throw". Match the target project's na
   disable collection parallelism to hide such bugs.
 
 ## §4.6 — Demo fixtures (`tests/Bearing.App.Tests/Demo/`)
-- Prefer `DemoData` for UI data; let FK/PK/editability come from resolution, not set on the VM.
+- Prefer the demo data (`DemoCatalog` / `DemoProvider` in `src/Bearing.Demo`) for UI data; let FK/PK/editability come from resolution, not set on the VM.
 - **Never test FK/PK/editability resolution here** — that belongs in `Bearing.Data.Tests` against live
   pagila.
 - Keep fixtures deterministic (no clocks, GUIDs). Fakes must follow the real executor loops.
