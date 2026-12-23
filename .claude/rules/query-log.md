@@ -3,11 +3,13 @@ paths:
   - "src/Bearing.Core/Logging/**"
   - "src/Bearing.Core/Data/QueryParameter.cs"
   - "src/Bearing.Persistence/{SqliteQueryLog,LocalFilePermissions}.cs"
-  - "src/Bearing.Sql/{SqlRedactor,MySqlLiterals,TSqlLiterals,ScriptDirectives,SqlVariables,VariableRun,StatementSplitter}.cs"
+  - "src/Bearing.Sql/{SqlRedactor,MySqlLiterals,TSqlLiterals,SqlStringLiterals,PostgresDialect,PartiQlDialect,ScriptDirectives,SqlVariables,VariableRun,StatementSplitter}.cs"
   - "src/Bearing.App/Results/QueryLogReport.cs"
-  - "src/Bearing.App/ViewModels/HistoryPanelViewModel.cs"
+  - "src/Bearing.App/ViewModels/{HistoryPanelViewModel,ExecutionViewModel}.cs"
+  - "src/Bearing.App/Connections/TabTransactions.cs"
+  - "src/Bearing.App/App.axaml.cs"
   - "src/Bearing.App/Views/{AuditExportDialog,VariablesDialog}.cs"
-  - "src/Bearing.Cli/Tools/BearingHost.cs"
+  - "src/Bearing.Cli/{Program,Tools/BearingHost}.cs"
   - "tests/**/{QueryLog,AuditReport,HistoryPanel,SqlRedactor,TSqlLiteral,ScriptDirectives,ScriptVariables,SqlVariables,VariableRun,VariableBinding}*.cs"
 ---
 
