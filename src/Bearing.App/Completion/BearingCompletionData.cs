@@ -43,7 +43,12 @@ internal sealed class BearingCompletionData : ICompletionData
     /// </summary>
     public object Content => _s.DisplayText;
 
-    public object Description => _s.Description ?? _s.DisplayText;
+    /// <summary>
+    /// What the popup beside the list says, or null for a row with nothing to add — and null matters:
+    /// AvaloniaEdit opens that popup for any non-null description. Falling back to the label put a second
+    /// popup beside every keyword that repeated the row it sat next to (<c>BEGIN</c> | <c>BEGIN</c>).
+    /// </summary>
+    public object? Description => _s.Description;
 
     public double Priority => _s.Priority;
 

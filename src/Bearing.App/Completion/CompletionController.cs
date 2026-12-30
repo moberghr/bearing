@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Collections;
 using Avalonia.Input;
 using Avalonia.Threading;
 using AvaloniaEdit;
@@ -30,6 +31,18 @@ namespace Bearing.App.Completion;
 /// therefore switched off and every keystroke re-ranks through <see cref="SuggestionRanker"/>; that
 /// means this class also owns "nothing matches → close" and keeping a valid selection as the list shrinks.
 /// </para>
+///
+/// <para>
+/// <b>Narrowing must not open or close a popup.</b> The description beside the list is a second popup that
+/// AvaloniaEdit closes whenever the selection is empty and opens again when it is not, and handing the list
+/// box a new source empties the selection on the way: every keystroke closed one popup and opened another
+/// (measured). A popup is a native window on the desktop platforms, and Avalonia #22297 reports that on
+/// macOS under Metal a new one's first frame is drawn synchronously on the UI thread and can freeze it —
+/// the recording behind this note shows the editor stopping for a second at a time while a popup was open
+/// (<c>AppBuilderFactory.MacRenderingModes</c> is the other half). So while the best row stays the best
+/// row the list is edited in place under it (<see cref="Renarrow"/>), and only a new best row re-sources
+/// it. <c>CompletionWiringTests.Typing_into_an_open_popup_opens_and_closes_no_popup</c> counts.
+/// </para>
 /// </summary>
 internal sealed class CompletionController
 {
@@ -48,6 +61,15 @@ internal sealed class CompletionController
     /// the already-narrowed list, so deleting a character brings the dropped rows back.</summary>
     private IReadOnlyList<Suggestion> _suggestions = Array.Empty<Suggestion>();
     private int _generation;
+
+    /// <summary>The open popup's rows — the list box's source, edited in place while narrowing — or null
+    /// until the list box has been handed one (it only exists once the popup's template is applied).</summary>
+    private AvaloniaList<ICompletionData>? _rows;
+
+    /// <summary>One row object per suggestion for the life of the engine's answer, so "is this still the
+    /// same row" is a reference comparison. By reference on purpose: <see cref="Suggestion"/> is a record,
+    /// and two equal suggestions are still two rows.</summary>
+    private readonly Dictionary<Suggestion, ICompletionData> _rowFor = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The fault last written to the crash log — type and message — or null. Suppresses the
     /// identical entry on every keystroke after it, and only the identical one: a *different* fault
@@ -239,18 +261,27 @@ internal sealed class CompletionController
         window.CompletionList.IsFiltering = false;   // we narrow; see SuggestionRanker
 
         _suggestions = result.Suggestions;
-        Populate(window, result.Suggestions);
+        _rows = null;
+        _rowFor.Clear();
+        Populate(window, RowsFor(result.Suggestions));
 
         window.Closed += (_, _) =>
         {
             if (!ReferenceEquals(_window, window)) return;
             _window = null;
             _suggestions = Array.Empty<Suggestion>();
+            _rows = null;
+            _rowFor.Clear();
         };
         _window = window;
         window.Show();
         ApplyRowTemplate(window);   // the list box only exists once the popup is up
         GuardSelection(window);
+
+        // The rows above went in before the popup was up, to give it something to size against — so
+        // their selection was announced to nothing: the description popup needs a window to sit beside.
+        // Forgetting the source makes the Narrow below hand the list over once more, which announces it.
+        _rows = null;
 
         // The span may already hold a partially-typed word (the debounce fires mid-word), so rank once
         // against it rather than opening on the engine's unfiltered order.
@@ -319,7 +350,54 @@ internal sealed class CompletionController
             return;
         }
 
-        Populate(window, ranked);
+        var wanted = RowsFor(ranked);
+        if (_rows is { Count: > 0 } rows
+            && window.CompletionList.ListBox is { } listBox && ReferenceEquals(listBox.ItemsSource, rows)
+            && ReferenceEquals(rows[0], wanted[0]))
+            Renarrow(window, rows, wanted);
+        else
+            Populate(window, wanted);
+    }
+
+    /// <summary>
+    /// Narrow under a best row that has not changed: the rows below it are replaced in place and the
+    /// selection is never emptied, so the description popup is neither closed nor opened (see the class
+    /// summary). The top row is selected first, while it is certainly still in the list — a row the user
+    /// had arrowed down to may be among those about to go.
+    /// </summary>
+    private static void Renarrow(CompletionWindow window, AvaloniaList<ICompletionData> rows, List<ICompletionData> wanted)
+    {
+        var list = window.CompletionList;
+        if (!ReferenceEquals(list.SelectedItem, wanted[0])) list.SelectedItem = wanted[0];
+
+        if (SameRows(rows, wanted)) return;
+
+        // Two notifications whatever the size of the list, and neither touches row 0.
+        if (rows.Count > 1) rows.RemoveRange(1, rows.Count - 1);
+        if (wanted.Count > 1) rows.InsertRange(1, wanted.Skip(1));
+        Mirror(list, wanted);
+    }
+
+    private static bool SameRows(AvaloniaList<ICompletionData> rows, List<ICompletionData> wanted)
+    {
+        if (rows.Count != wanted.Count) return false;
+        for (var i = 0; i < wanted.Count; i++)
+            if (!ReferenceEquals(rows[i], wanted[i])) return false;
+        return true;
+    }
+
+    /// <summary>The rows for <paramref name="suggestions"/>, in order — the same object each time a
+    /// suggestion is asked for while this answer is on screen.</summary>
+    private List<ICompletionData> RowsFor(IReadOnlyList<Suggestion> suggestions)
+    {
+        var rows = new List<ICompletionData>(suggestions.Count);
+        foreach (var s in suggestions)
+        {
+            if (!_rowFor.TryGetValue(s, out var row))
+                _rowFor[s] = row = new BearingCompletionData(s, OnInserted);
+            rows.Add(row);
+        }
+        return rows;
     }
 
     /// <summary>Accepting a schema (<c>audit.</c>) leaves the caret where its relations belong, so reopen
@@ -333,24 +411,46 @@ internal sealed class CompletionController
     }
 
     /// <summary>
-    /// Put <paramref name="suggestions"/> in the popup and select the top row.
+    /// Hand the popup a fresh list of <paramref name="items"/> and select the top row. This is the path
+    /// that empties the selection on the way (and with it closes and reopens the description popup), so it
+    /// is taken when the popup opens and when the best row changes — not on every keystroke; that is
+    /// <see cref="Renarrow"/>.
     /// <para>
     /// <c>CompletionData</c> is a plain <see cref="List{T}"/> with no change notification, so the list
-    /// box only re-renders when handed a fresh source — and both have to be kept in step, because
-    /// AvaloniaEdit's own caret handler still prefix-selects out of <c>CompletionData</c> and would
-    /// otherwise select a row that isn't displayed (leaving Enter with nothing to insert).
+    /// box needs a source of its own — and both have to be kept in step, because AvaloniaEdit's own caret
+    /// handler still prefix-selects out of <c>CompletionData</c> and would otherwise select a row that
+    /// isn't displayed (leaving Enter with nothing to insert).
     /// </para>
     /// </summary>
-    private void Populate(CompletionWindow window, IReadOnlyList<Suggestion> suggestions)
+    private void Populate(CompletionWindow window, List<ICompletionData> items)
     {
-        var items = suggestions.Select(s => (ICompletionData)new BearingCompletionData(s, OnInserted)).ToList();
-
         var list = window.CompletionList;
-        list.CompletionData.Clear();
-        foreach (var item in items) list.CompletionData.Add(item);
+        Mirror(list, items);
 
         ApplyRowTemplate(window);
-        if (list.ListBox is { } listBox) listBox.ItemsSource = items;
+        if (list.ListBox is { } listBox)
+        {
+            var rows = new AvaloniaList<ICompletionData>(items);
+            listBox.ItemsSource = rows;
+            _rows = rows;
+
+            // The rows are the same objects from one source to the next, so a row that was selected and
+            // is still listed stays selected and nothing is announced — and the description popup follows
+            // selection *changes*. Without this the row selected before the popup was up got no description
+            // when it opened (measured: none beside a table). Select from nothing, so it is announced.
+            listBox.SelectedItem = null;
+        }
+        else
+        {
+            _rows = null;   // no list box yet; AvaloniaEdit sources one from CompletionData with its template
+        }
         list.SelectedItem = items[0];
+    }
+
+    /// <summary>Keep AvaloniaEdit's own <c>CompletionData</c> equal to what the list box shows.</summary>
+    private static void Mirror(CompletionList list, List<ICompletionData> items)
+    {
+        list.CompletionData.Clear();
+        foreach (var item in items) list.CompletionData.Add(item);
     }
 }
