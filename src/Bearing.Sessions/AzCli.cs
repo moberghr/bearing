@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -12,7 +11,8 @@ namespace Bearing.Sessions;
 /// <summary>
 /// Runs the Azure CLI. One place for finding <c>az</c> (#167), starting it without a window, bounding it with a
 /// timeout and reading both streams — shared by the Entra token (<see cref="EntraTokenProvider"/>) and the
-/// server browser (<see cref="AzureCatalog"/>), so the two can't disagree about which az they ran.
+/// server browser (<see cref="AzureCatalog"/>), so the two can't disagree about which az they ran. The run
+/// itself is <see cref="CliProcess"/>'s; finding az and wording its failures are done here.
 /// </summary>
 internal static class AzCli
 {
@@ -58,49 +58,28 @@ internal static class AzCli
                 psi.ArgumentList.Add(arg);
             }
         }
-        psi.RedirectStandardOutput = true;
-        psi.RedirectStandardError = true;
-        psi.UseShellExecute = false;
-        psi.CreateNoWindow = true;
 
-        Process proc;
+        // The run itself — no window, both streams, the timeout, the tree kill — is CliProcess's, shared with
+        // the AWS CLI. The sentences stay here.
         try
         {
-            proc = Process.Start(psi) ?? throw new InvalidOperationException("az could not be started.");
-        }
-        catch (Win32Exception ex)
-        {
-            throw new InvalidOperationException(NotFound, ex);
-        }
-
-        using (proc)
-        using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
-        {
-            cts.CancelAfter(timeout);
-            var outTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-            var errTask = proc.StandardError.ReadToEndAsync(cts.Token);
-            // The stream reads sit inside the try too: a timeout that fires while the tail of a large answer is
-            // still being read is the same timeout, and must not surface as a bare cancellation.
-            try
+            var result = await CliProcess.RunAsync(psi, timeout, ct);
+            // Through cmd.exe a missing az is no Win32Exception but cmd's own "is not recognized" exit.
+            if (isWindows && result.Exit == CmdNotFoundExit)
             {
-                await proc.WaitForExitAsync(cts.Token);
-                var (stdout, stderr) = (await outTask, await errTask);
-                // Through cmd.exe a missing az is no Win32Exception but cmd's own "is not recognized" exit.
-                if (isWindows && proc.ExitCode == CmdNotFoundExit)
-                {
-                    throw new InvalidOperationException(NotFound);
-                }
-                return (proc.ExitCode, stdout, stderr);
+                throw new InvalidOperationException(NotFound);
             }
-            catch (OperationCanceledException)
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { /* best-effort */ }
-                if (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                throw new InvalidOperationException($"Timed out waiting for az to return {waitingFor}.");
-            }
+            return result;
+        }
+        catch (CliStartException ex)
+        {
+            throw ex.InnerException is null
+                ? new InvalidOperationException("az could not be started.")
+                : new InvalidOperationException(NotFound, ex.InnerException);
+        }
+        catch (CliTimeoutException)
+        {
+            throw new InvalidOperationException($"Timed out waiting for az to return {waitingFor}.");
         }
     }
 

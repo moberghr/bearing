@@ -241,11 +241,106 @@ public class SearchMetadataReaderTests
     [Fact]
     public async Task A_401_is_the_factorys_sign_in_failure()
     {
-        var api = Cluster(indices: Answer(401, ""));
+        var api = Cluster(indices: Answer(401, "") with { Challenged = true });
 
         var e = await Assert.ThrowsAsync<SearchSignInException>(() => Reader(api).LoadSnapshotAsync(Host, CancellationToken.None));
 
         Assert.Equal(DbErrorKind.Authentication, SearchErrors.Classify(e));
+    }
+
+    // ---- older Elasticsearch (#209) ------------------------------------------------------------------------
+
+    /// <summary>6.8 as measured: no <c>expand_wildcards</c> on <c>_cat/indices</c> (it answers 400), a closed index
+    /// listed with <c>status: close</c> and left out here, the mappings asked for typeless, <c>_data_stream</c>
+    /// answering 400 ("none").</summary>
+    [Fact]
+    public async Task On_6_8_the_catalog_uses_the_paths_the_server_takes_and_leaves_closed_indices_out()
+    {
+        var api = Cluster(
+            indices: Answer(200, """
+                [{"index":"probe-open","status":"open","docs.count":"1","store.size":"460"},
+                 {"index":"probe-closed","status":"close","docs.count":null,"store.size":null}]
+                """),
+            aliases: Answer(200, """{"probe-open":{"aliases":{"probe-alias":{}}}}"""),
+            streams: Answer(400, """{"error":{"type":"invalid_index_name_exception","reason":"Invalid index name [_data_stream], must not start with '_'."},"status":400}"""),
+            mappings: """{"probe-open":{"mappings":{"properties":{"n":{"type":"long"},"title":{"type":"text","fields":{"keyword":{"type":"keyword","ignore_above":256}}},"user":{"properties":{"name":{"type":"text"}}}}}}}""");
+        api.Root = RootOf("6.8.23");
+
+        var snapshot = await Reader(api).LoadSnapshotAsync(Host, CancellationToken.None);
+
+        Assert.Equal(
+            [SearchMetadataReader.LegacyIndicesPath, SearchMetadataReader.AliasesPath, SearchMetadataReader.DataStreamsPath,
+             SearchMetadataReader.TypelessMappingsPath],
+            api.Requests.Select(r => r.Path));
+        Assert.Equal([("probe-alias", RelationKind.View), ("probe-open", RelationKind.Table)], snapshot.Tables.Select(t => (t.Name, t.Kind)));
+        Assert.Equal(["n", "title", "title.keyword", "user.name"], ColumnsOf(snapshot, "probe-open").Select(c => c.Name));
+        Assert.Equal(1, api.RootRequests);
+    }
+
+    [Theory]
+    [InlineData("7.6.2", SearchMetadataReader.LegacyIndicesPath, SearchMetadataReader.MappingsPath)]
+    [InlineData("7.7.0", SearchMetadataReader.IndicesPath, SearchMetadataReader.MappingsPath)]
+    [InlineData("9.5.6", SearchMetadataReader.IndicesPath, SearchMetadataReader.MappingsPath)]
+    public async Task The_catalog_paths_follow_the_reported_version(string number, string indicesPath, string mappingsPath)
+    {
+        var api = Cluster();
+        api.Root = RootOf(number);
+
+        await Reader(api).LoadSnapshotAsync(Host, CancellationToken.None);
+
+        Assert.Equal(indicesPath, api.Requests[0].Path);
+        Assert.Contains(api.Requests, r => r.Path == mappingsPath);
+    }
+
+    [Fact]
+    public async Task On_opensearch_the_root_is_not_asked_and_the_paths_are_the_usual_ones()
+    {
+        var api = Cluster();
+        api.Root = RootOf("6.0.0");
+
+        await Reader(api, SearchEngine.OpenSearch).LoadSnapshotAsync(Host, CancellationToken.None);
+
+        Assert.Equal(0, api.RootRequests);
+        Assert.Equal(SearchMetadataReader.IndicesPath, api.Requests[0].Path);
+        Assert.Contains(api.Requests, r => r.Path == SearchMetadataReader.MappingsPath);
+    }
+
+    [Fact]
+    public async Task A_server_below_6_8_is_refused_before_any_catalog_request()
+    {
+        var api = Cluster();
+        api.Root = RootOf("6.4.3");
+
+        var snapshot = await Assert.ThrowsAsync<SearchServerTooOldException>(() => Reader(api).LoadSnapshotAsync(Host, CancellationToken.None));
+        var sizes = await Assert.ThrowsAsync<SearchServerTooOldException>(() => Reader(api).GetRelationSizesAsync(CancellationToken.None));
+
+        Assert.Equal("This server reports Elasticsearch 6.4.3. Bearing works with Elasticsearch 6.8 and later.", snapshot.Message);
+        Assert.Equal(snapshot.Message, sizes.Message);
+        Assert.Empty(api.Requests);
+    }
+
+    /// <summary>§1.1: a mapping that arrives typed (6.x without <c>include_type_name=false</c>) fails the read — it is
+    /// never every index with no columns.</summary>
+    [Fact]
+    public async Task A_typed_mapping_answer_is_unreadable_not_an_index_without_columns()
+    {
+        var api = Cluster(mappings: """{"orders":{"mappings":{"_doc":{"properties":{"total":{"type":"double"}}}}}}""");
+
+        var e = await Assert.ThrowsAsync<SearchMetadataException>(() => Reader(api).LoadSnapshotAsync(Host, CancellationToken.None));
+
+        Assert.Equal(SearchMetadataReader.UnreadableSentence(SearchEngine.Elasticsearch, "reading the field mappings", "_mapping"), e.Message);
+    }
+
+    [Fact]
+    public void A_closed_index_is_left_out_and_a_row_without_a_status_is_kept()
+    {
+        using var document = System.Text.Json.JsonDocument.Parse("""
+            [{"index":"a","status":"open"},{"index":"b","status":"close"},{"index":"c"},{"index":"d","status":"OPEN"}]
+            """);
+
+        var names = SearchMetadataReader.ParseIndices(document.RootElement).Select(i => i.Name);
+
+        Assert.Equal(["a", "c", "d"], names);
     }
 
     [Fact]
@@ -499,29 +594,46 @@ public class SearchMetadataReaderTests
         bool mappingsTooLarge = false)
         => new(sent => sent.Path switch
         {
-            SearchMetadataReader.IndicesPath => indices ?? Answer(200, IndicesBody),
+            SearchMetadataReader.IndicesPath or SearchMetadataReader.LegacyIndicesPath => indices ?? Answer(200, IndicesBody),
             SearchMetadataReader.AliasesPath => aliases ?? Answer(200, AliasesBody),
             SearchMetadataReader.DataStreamsPath => streams ?? Answer(200, DataStreamsBody),
-            SearchMetadataReader.MappingsPath when mappingsTooLarge => throw new SearchResponseTooLargeException(sent.Limit),
-            SearchMetadataReader.MappingsPath => Answer(200, mappings ?? MappingsBody),
+            SearchMetadataReader.MappingsPath or SearchMetadataReader.TypelessMappingsPath when mappingsTooLarge
+                => throw new SearchResponseTooLargeException(sent.Limit),
+            SearchMetadataReader.MappingsPath or SearchMetadataReader.TypelessMappingsPath => Answer(200, mappings ?? MappingsBody),
             StreamMappingPath => Answer(200, StreamMappingsBody),
             _ => Answer(404, $$"""{"error":{"type":"index_not_found_exception","reason":"no such path {{sent.Path}}"},"status":404}"""),
         });
 
     private static SearchResponse Answer(int status, string body) => new(status, Encoding.UTF8.GetBytes(body), []);
 
+    /// <summary>A <c>GET /</c> answer reporting <paramref name="number"/>, shaped as the measured containers'.</summary>
+    private static SearchResponse RootOf(string number, string flavor = "default")
+        => Answer(200, $$$"""{"version":{"number":"{{{number}}}","build_flavor":"{{{flavor}}}"},"tagline":"You Know, for Search"}""");
+
     /// <summary>One request as the fake saw it.</summary>
     private sealed record Sent(HttpMethod Method, string Path, bool HasBody, long Limit);
 
     /// <summary>The whole transport, as <see cref="ISearchApi"/>: records every request and answers with what the
-    /// test's responder says.</summary>
+    /// test's responder says. <c>GET /</c> (what the server is, #209) is answered with <see cref="Root"/> and counted
+    /// in <see cref="RootRequests"/>, not in <see cref="Requests"/>.</summary>
     private sealed class FakeSearchApi(Func<Sent, SearchResponse> respond) : ISearchApi
     {
         public List<Sent> Requests { get; } = [];
 
+        /// <summary>The answer to <c>GET /</c>: a 9.5.6 server unless the test says otherwise.</summary>
+        public SearchResponse Root { get; set; } = RootOf("9.5.6");
+
+        public int RootRequests { get; private set; }
+
         public Task<SearchResponse> SendAsync(
             HttpMethod method, string pathAndQuery, byte[]? jsonBody, long maxResponseBytes, CancellationToken ct)
         {
+            if (pathAndQuery == "/")
+            {
+                RootRequests++;
+                return Task.FromResult(Root);
+            }
+
             var sent = new Sent(method, pathAndQuery, jsonBody is not null, maxResponseBytes);
             Requests.Add(sent);
 

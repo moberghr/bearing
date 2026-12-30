@@ -100,7 +100,7 @@ internal static class Program
         var secrets = await SecretStoreFactory.CreateAsync(ct).ConfigureAwait(false);
 
         var providers = new ProviderRegistry();
-        var credentials = Credentials(providers, () => secrets);
+        var credentials = Credentials(providers, () => secrets, new FileAwsLoginCooldown(), Console.Error);
         // No idle sweep: the process outlives one command by milliseconds, and a background timer could only
         // race the teardown.
         var sessions = new ConnectionSessionManager(
@@ -130,14 +130,44 @@ internal static class Program
     /// being read (§1.1). An engine the registry does not know is assumed to take one, as before the flag.
     /// </para>
     /// </summary>
-    internal static CredentialResolver Credentials(IProviderRegistry providers, Func<ISecretStore?> secrets)
-        => new(
+    /// <param name="cooldown">Where a failed AWS login is remembered — the file the app uses too, so a script
+    /// calling this command in a loop does not open a browser tab per run. A parameter so a test touches no
+    /// real data directory.</param>
+    /// <param name="stderr">Where the "AWS login needed" notice and <c>aws sso login</c>'s own lines go — the
+    /// address and code to use where no browser can open. Never stdout: that is the command's answer (§1.11e).
+    /// Whether a login runs at all is decided in <c>Sessions</c>, not here (§2.6).</param>
+    internal static CredentialResolver Credentials(
+        IProviderRegistry providers, Func<ISecretStore?> secrets, IAwsLoginCooldown cooldown, TextWriter stderr)
+    {
+        var credentials = new CredentialResolver(
             secrets,
             prompt: null,
             new EntraTokenProvider(),
             takesPassword: info => providers.All
                 .FirstOrDefault(p => string.Equals(p.Id, info.ProviderId, StringComparison.OrdinalIgnoreCase))
                 ?.SupportsPasswordCredentials ?? true);
+
+        var gate = new object();
+        void Say(string line)
+        {
+            // The lines arrive from the connect's thread and from the reader of the login's output.
+            lock (gate)
+            {
+                try
+                {
+                    stderr.WriteLine(line);
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                {
+                    // A stderr nobody reads any more (a closed pipe) must not fail the connect it is about.
+                }
+            }
+        }
+        credentials.Aws.Cooldown = cooldown;
+        credentials.Aws.Notice = Say;
+        credentials.Aws.LoginOutput = Say;
+        return credentials;
+    }
 
     /// <summary>
     /// The same SQLite log the app writes, opened on the same file — which is why it was built for two

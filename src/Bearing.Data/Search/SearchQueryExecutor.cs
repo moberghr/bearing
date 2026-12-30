@@ -13,9 +13,15 @@ namespace Bearing.Data.Search;
 /// <para>
 /// <b>One statement, one request, one endpoint.</b> A script is split by <see cref="SearchBatch"/> — the split the
 /// write guard's <c>SearchScan</c> is pinned to — and each statement is sent alone, without its <c>;</c>, to the
-/// endpoint its language selects (<see cref="SearchProtocol.EndpointFor"/>). The run stops at the first failure;
-/// the statements after it are not sent. A bare <c>;</c> sends nothing but keeps its number, so
-/// <see cref="QueryResult.StatementIndex"/> is the statement's place in the editor's split.
+/// endpoint its language selects on this server (<see cref="SearchProtocol.EndpointFor(SearchEngine, SearchLanguage, SearchServer)"/>).
+/// The run stops at the first failure; the statements after it are not sent. A bare <c>;</c> sends nothing but
+/// keeps its number, so <see cref="QueryResult.StatementIndex"/> is the statement's place in the editor's split.
+/// </para>
+/// <para>
+/// <b>What the server is (#209).</b> Each statement asks the factory what the server reported
+/// (<see cref="SearchConnectionFactory.SupportedServerAsync"/> — known since the session's connect, so no request):
+/// an Elasticsearch below 6.8 fails the statement with its sentence; on 6.x SQL goes to <c>/_xpack/sql</c>, and a
+/// cursor returns and is closed there; SQL on an OSS build and ES|QL before 8.11 are refused with nothing sent.
 /// </para>
 /// <para>
 /// <b>Paging.</b> Only the SQL endpoints page: the first request asks for <see cref="QueryOptions.MaxRows"/> rows
@@ -149,13 +155,14 @@ public sealed class SearchQueryExecutor : IQueryExecutor
                 with { StatementIndex = state.StatementIndex };
         }
 
-        var endpoint = state.Endpoint;
         var sw = Stopwatch.StartNew();
         using var deadline = Deadline(ct);
 
         try
         {
-            var response = await SendCursorAsync(state, deadline.Token).ConfigureAwait(false);
+            // Known since the first page (the same session issued the token): no request.
+            var endpoint = state.EndpointOn(await _factory.SupportedServerAsync(deadline.Token).ConfigureAwait(false));
+            var response = await SendCursorAsync(endpoint, state.Cursor, deadline.Token).ConfigureAwait(false);
             if (!response.IsSuccess)
             {
                 return Failure(sw.Elapsed, CursorRejected(state.Cursor, response)) with { StatementIndex = state.StatementIndex };
@@ -217,7 +224,22 @@ public sealed class SearchQueryExecutor : IQueryExecutor
         // A token another engine's connection issued would send its cursor to the wrong server.
         if (state.Engine != Engine) return;
 
-        await CloseCursorAsync(state.Endpoint, state.Cursor, ct).ConfigureAwait(false);
+        // The close path depends on the server (/_xpack/sql/close on 6.x). It is known since the token's first page,
+        // so this sends nothing; were it not, the root is asked on the close's own clock, and any failure ends the
+        // release as silently as a failed close would.
+        SearchServer server;
+        try
+        {
+            using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            bound.CancelAfter(ReleaseWithin);
+            server = await _factory.ServerAsync(bound.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        await CloseCursorAsync(state.EndpointOn(server), state.Cursor, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -247,11 +269,26 @@ public sealed class SearchQueryExecutor : IQueryExecutor
         }
 
         var statement = statements[0];
-        var endpoint = SearchProtocol.EndpointFor(Engine, statement.Language);
         var batchSize = Math.Max(1, options.BatchRows);
         var max = options.MaxRows is { } cap ? Math.Max(0, cap) : (int?)null;
         using var deadline = Deadline(ct);
 
+        SearchServer server;
+        try
+        {
+            server = await _factory.SupportedServerAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested && TimedOut(deadline))
+        {
+            // The root, when not known yet, is a request like the statement's: our clock firing is the timeout.
+            throw new TimeoutException(SearchErrors.TimeoutSentence(Engine, _factory.StatementTimeoutSeconds), e);
+        }
+        if (Unavailable(statement.Language, server) is { } refused)
+        {
+            throw new NotSupportedException(refused);
+        }
+
+        var endpoint = SearchProtocol.EndpointFor(Engine, statement.Language, server);
         var body = SearchProtocol.FirstPageBody(endpoint, statement.Text, Math.Min(max ?? batchSize, batchSize));
         var response = await StreamSendAsync(endpoint, body, deadline, ct).ConfigureAwait(false);
         if (!response.IsSuccess)
@@ -385,12 +422,20 @@ public sealed class SearchQueryExecutor : IQueryExecutor
     private async Task<QueryResult> RunStatementAsync(
         SearchBatchStatement statement, int index, int? maxRows, CancellationToken ct)
     {
-        var endpoint = SearchProtocol.EndpointFor(Engine, statement.Language);
         var sw = Stopwatch.StartNew();
         using var deadline = Deadline(ct);
 
         try
         {
+            // What the server is decides the endpoint and whether the statement can be sent at all: a server below
+            // the floor fails here (its sentence), and a language it does not have is refused with nothing sent.
+            var server = await _factory.SupportedServerAsync(deadline.Token).ConfigureAwait(false);
+            if (Unavailable(statement.Language, server) is { } refused)
+            {
+                return Failure(sw.Elapsed, new QueryError(refused, null, null));
+            }
+
+            var endpoint = SearchProtocol.EndpointFor(Engine, statement.Language, server);
             var body = SearchProtocol.FirstPageBody(endpoint, statement.Text, maxRows);
             var response = await _factory
                 .SendAsync(HttpMethod.Post, endpoint.Path, body, SearchConnectionFactory.DefaultResponseLimitBytes, deadline.Token)
@@ -523,13 +568,18 @@ public sealed class SearchQueryExecutor : IQueryExecutor
         }
     }
 
-    private Task<SearchResponse> SendCursorAsync(SearchContinuation state, CancellationToken ct)
+    private Task<SearchResponse> SendCursorAsync(SearchEndpoint endpoint, string cursor, CancellationToken ct)
         => _factory.SendAsync(
             HttpMethod.Post,
-            state.Endpoint.Path,
-            SearchProtocol.ContinuationBody(state.Endpoint, state.Cursor),
+            endpoint.Path,
+            SearchProtocol.ContinuationBody(endpoint, cursor),
             SearchConnectionFactory.DefaultResponseLimitBytes,
             ct);
+
+    /// <summary>The sentence a statement of <paramref name="language"/> is refused with before it is sent, or null:
+    /// SQL on an OSS build, ES|QL before 8.11 (<see cref="SearchServer"/>; Elasticsearch only).</summary>
+    private string? Unavailable(SearchLanguage language, SearchServer server)
+        => language == SearchLanguage.Sql ? server.SqlUnavailableSentence(Engine) : server.EsqlUnavailableSentence(Engine);
 
     /// <summary>One request on the streaming path, where failures are thrown: the connection's timeout comes out
     /// as a <see cref="TimeoutException"/> naming it, the caller's cancellation as itself, anything else as it

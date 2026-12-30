@@ -266,5 +266,5 @@ public sealed class SchemaBrowser : ISchemaBrowser
     }
 
     private sealed record Reader(
-        IDbConnectionFactory Factory, IMetadataReader Metadata, SshTunnelHandle? Tunnel, Credential Credential);
+        IDbConnectionFactory Factory, IMetadataReader Metadata, ITunnelHandle? Tunnel, Credential Credential);
 }

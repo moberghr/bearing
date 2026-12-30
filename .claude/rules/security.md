@@ -42,3 +42,4 @@ holds before selecting `*` or an options bag.
 | §1.11 to §1.11e | The `bearing` command reads only, and only exposed connections. Exposure is not a sandbox: never describe it as one. | `cli.md` |
 | §1.11f | A release that renames something the installer wrote must handle the copies already installed. | `releases.md` |
 | §1.12 | A changed SSH host key is refused. No "trust anyway" path. | `ssh-tunnel.md` |
+| §1.13 | The AWS tunnel runs the user's `aws` CLI: no Bearing code reads, stores or logs an AWS secret there. Never both tunnels on one connection. | `aws-tunnel.md` |

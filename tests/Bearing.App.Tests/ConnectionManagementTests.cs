@@ -341,20 +341,62 @@ public class ConnectionManagementTests : IDisposable
         Assert.NotNull(ctx.Sessions.TryGet(Bearing.Sessions.SessionKey.For(conn)));
     }
 
+    // ---- AWS Session Manager tunnel --------------------------------------------------------------------
+
+    /// <summary>A connection reached through an AWS bastion. Never connected with here: a connect would start
+    /// the <c>aws</c> CLI. Copy, paste and duplicate only move the record.</summary>
+    private static ConnectionInfo AwsConn(string name) => Conn(name) with
+    {
+        AwsTunnel = new AwsTunnel
+        {
+            Profile = "work",
+            Region = "eu-west-1",
+            BastionName = "db-bastion",
+            BastionEnvironment = "prod",
+        },
+    };
+
+    [Fact]
+    public async Task A_copied_aws_tunnel_connection_pastes_back_with_its_tunnel()
+    {
+        var conn = AwsConn("prod");
+        var (ctx, vm, _) = NewVm(conn);
+        var text = vm.CopyToClipboardText(conn.Id);
+
+        Assert.Equal(1, await vm.PasteFromClipboardTextAsync(text));
+
+        // A paste that dropped the tunnel would arrive as a direct connection to a host only the bastion reaches.
+        var copy = Named(ctx, "prod (copy)");
+        Assert.Equal(conn.AwsTunnel, copy.AwsTunnel);
+        Assert.Null(copy.SshTunnel);
+        Assert.NotEqual(conn.Id, copy.Id);
+    }
+
+    [Fact]
+    public async Task Duplicating_an_aws_tunnel_connection_keeps_its_tunnel()
+    {
+        var conn = AwsConn("prod");
+        var (ctx, vm, _) = NewVm(conn);
+
+        await vm.DuplicateConnectionAsync(conn.Id);
+
+        Assert.Equal(conn.AwsTunnel, Named(ctx, "prod (copy)").AwsTunnel);
+    }
+
     // ---- sign-in settings decide the pool (search engines) -------------------------------------------------
 
     private static ConnectionInfo SearchConn(string providerId, CredentialKind kind = CredentialKind.StoredPassword,
         Dictionary<string, string>? options = null) => new()
-    {
-        Id = Guid.NewGuid(),
-        Name = providerId + " logs",
-        ProviderId = providerId,
-        Host = "search.example.com",
-        Port = 9200,
-        User = kind == CredentialKind.AwsProfile ? "dev" : "reader",
-        CredentialKind = kind,
-        Options = options ?? new Dictionary<string, string>(),
-    };
+        {
+            Id = Guid.NewGuid(),
+            Name = providerId + " logs",
+            ProviderId = providerId,
+            Host = "search.example.com",
+            Port = 9200,
+            User = kind == CredentialKind.AwsProfile ? "dev" : "reader",
+            CredentialKind = kind,
+            Options = options ?? new Dictionary<string, string>(),
+        };
 
     /// <summary>A live pool and a loaded schema for <paramref name="conn"/>, its password seeded so the connect
     /// asks for nothing.</summary>
@@ -623,6 +665,16 @@ public class ConnectionClipboardTests
             User = "jump",
             PrivateKeyPath = "~/.ssh/id_ed25519",
             HostKeyFingerprint = "SHA256:abc",
+        },
+        // Set as well, all four values, so the reflection round trip below carries it rather than comparing
+        // null with null. Both tunnels on one record is something the dialog never builds and a connect
+        // refuses; this fixture is only ever written to a payload and read back — nothing connects with it.
+        AwsTunnel = new AwsTunnel
+        {
+            Profile = "work",
+            Region = "eu-west-1",
+            BastionName = "db-bastion",
+            BastionEnvironment = "prod",
         },
     };
 

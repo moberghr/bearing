@@ -152,8 +152,13 @@ public sealed class ConnectionFieldModel
     /// and saves the default, so the record never carries a mode nothing honours (§1.4).</summary>
     public bool SupportsTlsModes => Provider.SupportsTlsModes;
 
-    /// <summary>Whether the SSH tab means anything for this engine (<see cref="IDbProvider.SupportsSshTunnel"/>).</summary>
-    public bool SupportsSshTunnel => Provider.SupportsSshTunnel;
+    /// <summary>Whether the Tunnel tab means anything for this engine (<see cref="IDbProvider.SupportsTunnel"/>).</summary>
+    public bool SupportsTunnel => Provider.SupportsTunnel;
+
+    /// <summary>Whether, through a tunnel, the engine still uses Host as a name
+    /// (<see cref="IDbProvider.TunnelUsesHostName"/>). True hides the AWS tunnel's "Host is an EC2 Name tag" box
+    /// and saves it off: a tag is not a host name.</summary>
+    public bool TunnelUsesHostName => Provider.TunnelUsesHostName;
 
     /// <summary>Whether <see cref="ConnectionInfo.ManualCommit"/> means anything on this engine. False hides the
     /// checkbox and saves off.</summary>

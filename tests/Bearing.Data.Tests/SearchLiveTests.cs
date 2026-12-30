@@ -108,6 +108,28 @@ public class SearchLiveTests
         Assert.DoesNotContain(sizes, s => s.TableId == view.Id || s.TableId == streamTable.Id);
     }
 
+    /// <summary>#209: the index list now carries <c>status</c> and leaves a closed index out by it; on these servers
+    /// <c>expand_wildcards=open</c> already does, and the two agree (measured 2026-12-20).</summary>
+    [SkippableTheory]
+    [InlineData(Es)]
+    [InlineData(Os)]
+    public async Task A_closed_index_is_not_listed_and_has_no_size(string id)
+    {
+        await SearchTestServer.RequireAsync(id);
+        await using var fx = SearchTestServer.Fixtures(id);
+        var open = await fx.CreateIndexAsync("open", SchemaProperties);
+        var closed = await fx.CreateIndexAsync("closed", SchemaProperties);
+        await fx.CloseIndexAsync(closed);
+
+        var reader = SearchTestServer.Provider(id).CreateMetadataReader(SearchTestServer.Factory(SearchTestServer.Info(id)));
+        var snapshot = await reader.LoadSnapshotAsync(Assert.Single(await reader.GetDatabasesAsync(None)), None);
+        var sizes = await reader.GetRelationSizesAsync(None);
+
+        Assert.Contains(snapshot.Tables, t => t.Name == open);
+        Assert.DoesNotContain(snapshot.Tables, t => t.Name == closed);
+        Assert.DoesNotContain(sizes, s => s.TableId == SearchMetadataReader.StableId(closed));
+    }
+
     // ---- SC13: paging ----------------------------------------------------------------------------------
 
     [SkippableTheory]

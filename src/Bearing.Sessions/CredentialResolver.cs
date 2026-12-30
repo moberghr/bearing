@@ -68,6 +68,23 @@ public sealed class CredentialResolver
         Func<ISecretStore?> secrets, ICredentialPrompt? prompt, IEntraTokenProvider tokens,
         Func<DateTimeOffset>? now = null, Func<ConnectionInfo, bool>? takesPassword = null,
         IVerifiedLogins? verified = null)
+        : this(secrets, prompt, tokens, new AwsTunnels(now), now, takesPassword, verified)
+    {
+    }
+
+    /// <summary>For tests: the AWS Session Manager tunnels run on <paramref name="awsCli"/>, a hand-rolled fake,
+    /// so a connect through the manager starts no process (§4.1).</summary>
+    internal CredentialResolver(
+        Func<ISecretStore?> secrets, ICredentialPrompt? prompt, IEntraTokenProvider tokens, IAwsCli awsCli,
+        Func<DateTimeOffset>? now = null, Func<ConnectionInfo, bool>? takesPassword = null,
+        IVerifiedLogins? verified = null)
+        : this(secrets, prompt, tokens, new AwsTunnels(awsCli, now), now, takesPassword, verified)
+    {
+    }
+
+    private CredentialResolver(
+        Func<ISecretStore?> secrets, ICredentialPrompt? prompt, IEntraTokenProvider tokens, AwsTunnels aws,
+        Func<DateTimeOffset>? now, Func<ConnectionInfo, bool>? takesPassword, IVerifiedLogins? verified)
     {
         _secrets = secrets;
         _prompt = prompt;
@@ -76,6 +93,7 @@ public sealed class CredentialResolver
         _takesPassword = takesPassword ?? (_ => true);
         _verified = verified;
         Ssh = new SshTunnels(secrets, prompt);
+        Aws = aws;
     }
 
     /// <summary>
@@ -144,6 +162,11 @@ public sealed class CredentialResolver
     /// <summary>SSH tunnels for connections that have one, sharing this resolver's secret store and prompt
     /// (so the CLI, which has no prompt, gets none there either).</summary>
     public SshTunnels Ssh { get; }
+
+    /// <summary>AWS Session Manager tunnels for connections that have one. Each host sets its
+    /// <see cref="AwsTunnels.Cooldown"/> and <see cref="AwsTunnels.Notice"/>; whether a session, a retry or a
+    /// login happens is decided there, never in a host (§2.6).</summary>
+    public AwsTunnels Aws { get; }
 
     /// <summary>Resolve a credential for <paramref name="info"/>. With <paramref name="forceRefresh"/> the
     /// in-memory cache is bypassed (re-prompt / re-mint). Throws <see cref="ConnectionFailedException"/> when

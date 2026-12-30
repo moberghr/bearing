@@ -5,9 +5,12 @@ using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Bearing.App.Connections;
+using Bearing.App.Controls;
 using Bearing.App.Views;
 using Bearing.Core.Data;
 using Bearing.Data;
@@ -393,7 +396,7 @@ public class ConnectionEditorTests
             Assert.False(Visible(dialog, "TlsGroup"));
             Assert.False(Visible(dialog, "ManualCommitBox"));
             Assert.False(Visible(dialog, "TimeZoneGroup"));
-            Assert.False(Visible(dialog, "SshTab"));    // no host and port to forward
+            Assert.False(Visible(dialog, "TunnelTab"));    // no host and port to forward
             Assert.Null(dialog.BuildConnection().SshTunnel);
             Assert.True(Visible(dialog, "ExternalAccessBox"));
             // The settings every engine has stay where they were.
@@ -745,6 +748,739 @@ public class ConnectionEditorTests
         Assert.DoesNotContain("IAM", NoteText(dialog));
     });
 
+    // ---- The Tunnel tab: None / SSH / AWS Session Manager -----------------------------------------------
+
+    private const int TunnelNone = 0;
+    private const int TunnelSsh = 1;
+    private const int TunnelAws = 2;
+
+    private static readonly AwsTunnel Bastion = new()
+    {
+        Profile = "work",
+        Region = "eu-west-1",
+        BastionName = "db-bastion",
+        BastionEnvironment = "prod",
+    };
+
+    private static void PickTunnel(ConnectionDialog dialog, int kind)
+        => ConnectionEditorProbe.Combo(dialog, "TunnelKindBox").SelectedIndex = kind;
+
+    private static TextBlock TunnelProblem(ConnectionDialog dialog) => dialog.FindControl<TextBlock>("TunnelProblem")!;
+
+    private static AwsTunnelFields AwsFields(ConnectionDialog dialog)
+        => Assert.IsType<AwsTunnelFields>(Assert.Single(ConnectionEditorProbe.Named(dialog, "AwsFields")));
+
+    /// <summary>Press Save the way the button does. Whether the dialog then closed is what tells a refused save
+    /// from an accepted one, so every test using this watches <c>Closed</c>.</summary>
+    private static void PressSave(ConnectionDialog dialog)
+    {
+        dialog.FindControl<Button>("SaveButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Pump(dialog);
+    }
+
+    /// <summary>A shown dialog with the Tunnel tab open and the picker on AWS Session Manager — what typing
+    /// into the AWS fields needs (§4.5: only the open tab's controls are realized).</summary>
+    private static ConnectionDialog ShowOnAws(ConnectionInfo? existing = null)
+    {
+        var dialog = ConnectionEditorProbe.Show(existing);
+        PickTunnel(dialog, TunnelAws);
+        ConnectionEditorProbe.Open(dialog, "Tunnel");
+        return dialog;
+    }
+
+    [Fact]
+    public Task The_tunnel_picker_offers_none_ssh_and_aws_and_shows_the_matching_fields() => _ui.Run(() =>
+    {
+        var dialog = ConnectionEditorProbe.Dialog();
+
+        Assert.Equal(new[] { "None", "SSH", "AWS Session Manager" }, ConnectionEditorProbe.Items(dialog, "TunnelKindBox"));
+        // A new connection is direct.
+        Assert.Equal(TunnelNone, ConnectionEditorProbe.Combo(dialog, "TunnelKindBox").SelectedIndex);
+        Assert.False(Visible(dialog, "SshGroup"));
+        Assert.False(Visible(dialog, "AwsFields"));
+        Assert.Null(dialog.BuildConnection().SshTunnel);
+        Assert.Null(dialog.BuildConnection().AwsTunnel);
+
+        PickTunnel(dialog, TunnelSsh);
+        Assert.True(Visible(dialog, "SshGroup"));
+        Assert.False(Visible(dialog, "AwsFields"));
+        // The SSH fields are inside the group the picker shows, not left behind somewhere else on the tab.
+        var sshHost = Assert.Single(ConnectionEditorProbe.Named(dialog, "SshHostBox"));
+        Assert.Contains(Assert.Single(ConnectionEditorProbe.Named(dialog, "SshGroup")), sshHost.GetLogicalAncestors());
+        Assert.True(sshHost.IsEnabled);
+        Assert.NotNull(dialog.BuildConnection().SshTunnel);
+        Assert.Null(dialog.BuildConnection().AwsTunnel);
+
+        PickTunnel(dialog, TunnelAws);
+        Assert.False(Visible(dialog, "SshGroup"));
+        Assert.True(Visible(dialog, "AwsFields"));
+        // Never both: the record carries the one the picker is on.
+        Assert.Null(dialog.BuildConnection().SshTunnel);
+        Assert.NotNull(dialog.BuildConnection().AwsTunnel);
+
+        PickTunnel(dialog, TunnelNone);
+        Assert.False(Visible(dialog, "SshGroup"));
+        Assert.False(Visible(dialog, "AwsFields"));
+        Assert.Null(dialog.BuildConnection().SshTunnel);
+        Assert.Null(dialog.BuildConnection().AwsTunnel);
+        Assert.False(TunnelProblem(dialog).IsVisible);
+    });
+
+    [Fact]
+    public Task The_aws_fields_are_a_profile_and_region_picker_two_text_boxes_and_the_note() => _ui.Run(() =>
+    {
+        var dialog = ConnectionEditorProbe.Dialog();
+        PickTunnel(dialog, TunnelAws);
+
+        Assert.True(ConnectionEditorProbe.Editor<ComboBox>(dialog, "AwsProfile").IsEditable);
+        Assert.Equal(new[] { "dev — eu-west-1", "ci" }, SuggestionItems(dialog, "AwsProfile").Select(i => i.Label));
+        Assert.Equal(new[] { "dev", "ci" }, SuggestionItems(dialog, "AwsProfile").Select(i => i.ToString()));
+
+        Assert.True(ConnectionEditorProbe.Editor<ComboBox>(dialog, "AwsRegion").IsEditable);
+        var ireland = Assert.Single(SuggestionItems(dialog, "AwsRegion"), i => i.ToString() == "eu-west-1");
+        Assert.Equal("eu-west-1 — Europe (Ireland)", ireland.Label);
+
+        // Plain text boxes: nothing is suggested for the tags, and "prod" is a placeholder, not a value.
+        ConnectionEditorProbe.Editor<TextBox>(dialog, "AwsBastionName");
+        var environment = ConnectionEditorProbe.Editor<TextBox>(dialog, "AwsBastionEnvironment");
+        Assert.Equal("prod", environment.PlaceholderText);
+        Assert.Equal("", environment.Text ?? "");
+        Assert.Null(dialog.BuildConnection().AwsTunnel!.BastionEnvironment);
+
+        var note = Assert.IsType<TextBlock>(Assert.Single(ConnectionEditorProbe.Named(dialog, "AwsTunnelNote")));
+        Assert.Equal(AwsTunnelForm.Note, note.Text);
+        Assert.Contains("a profile with stored keys is never sent to a login", note.Text);
+    });
+
+    /// <summary>The profile list is read from the AWS config file in the real app, so it is asked for only once
+    /// the AWS fields are shown — a dialog that never shows them reads no file — and only once.</summary>
+    [Fact]
+    public Task The_profile_suggestions_are_asked_for_only_when_the_aws_fields_are_shown() => _ui.Run(() =>
+    {
+        var asked = 0;
+        IReadOnlyList<AwsConfigProfile> Profiles()
+        {
+            asked++;
+            return ConnectionEditorProbe.Profiles;
+        }
+        var dialog = new ConnectionDialog(null, null, (_, _, _, _) => Task.FromResult(false),
+            providers: ConnectionEditorProbe.Registry(), awsProfiles: Profiles);
+
+        Assert.Equal(0, asked);
+        PickTunnel(dialog, TunnelSsh);
+        Assert.Equal(0, asked);
+
+        PickTunnel(dialog, TunnelAws);
+        Assert.Equal(1, asked);
+
+        PickTunnel(dialog, TunnelNone);
+        PickTunnel(dialog, TunnelAws);
+        Assert.Equal(1, asked);
+    });
+
+    [Fact]
+    public Task Typing_into_the_aws_fields_builds_the_record_the_dialog_saves() => _ui.Run(() =>
+    {
+        var dialog = ShowOnAws();
+        try
+        {
+            ConnectionEditorProbe.Type(dialog, "AwsProfile", "work");
+            ConnectionEditorProbe.Type(dialog, "AwsBastionName", "db-bastion");
+
+            // The two required values alone: no region is passed and no Environment filter is sent.
+            var minimal = dialog.BuildConnection();
+            Assert.Equal(new AwsTunnel { Profile = "work", BastionName = "db-bastion" }, minimal.AwsTunnel);
+            Assert.Null(minimal.AwsTunnel!.Region);
+            Assert.Null(minimal.AwsTunnel.BastionEnvironment);
+            Assert.Null(minimal.SshTunnel);
+            Assert.False(TunnelProblem(dialog).IsVisible);
+
+            ConnectionEditorProbe.Type(dialog, "AwsRegion", "eu-west-1");
+            ConnectionEditorProbe.Type(dialog, "AwsBastionEnvironment", "prod");
+
+            Assert.Equal(Bastion, dialog.BuildConnection().AwsTunnel);
+            // And it is the control's own record the dialog saves, not a second reading of the boxes.
+            Assert.Equal(AwsFields(dialog).Tunnel, dialog.BuildConnection().AwsTunnel);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    [Fact]
+    public Task A_missing_profile_or_bastion_is_shown_and_save_is_refused_on_the_tunnel_tab() => _ui.Run(() =>
+    {
+        var dialog = ConnectionEditorProbe.Show();
+        var closed = false;
+        dialog.Closed += (_, _) => closed = true;
+        try
+        {
+            // Picked while the Connection tab is the open one, so "selects the Tunnel tab" is a change.
+            PickTunnel(dialog, TunnelAws);
+            var tab = dialog.FindControl<TabItem>("TunnelTab")!;
+            Assert.False(tab.IsSelected);
+            Assert.True(TunnelProblem(dialog).IsVisible);
+            Assert.Equal("AWS profile is required.", TunnelProblem(dialog).Text);
+
+            PressSave(dialog);
+
+            Assert.False(closed);
+            Assert.True(tab.IsSelected);
+            Assert.True(TunnelProblem(dialog).IsVisible);
+            Assert.Equal("AWS profile is required.", TunnelProblem(dialog).Text);
+
+            // The message follows the boxes as they are filled in.
+            ConnectionEditorProbe.Type(dialog, "AwsProfile", "work");
+            Assert.Equal("Bastion Name tag is required.", TunnelProblem(dialog).Text);
+            PressSave(dialog);
+            Assert.False(closed);
+
+            ConnectionEditorProbe.Type(dialog, "AwsBastionName", "db-bastion");
+            Assert.False(TunnelProblem(dialog).IsVisible);
+            Assert.Equal("", TunnelProblem(dialog).Text);
+
+            // The same press now saves — so the refusals above were the gate, not a button that does nothing.
+            PressSave(dialog);
+            Assert.True(closed);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    // ---- Host as an EC2 Name tag ---------------------------------------------------------------------
+
+    private static CheckBox HostIsNameTagBox(ConnectionDialog dialog)
+        => Assert.IsType<CheckBox>(Assert.Single(ConnectionEditorProbe.Named(dialog, "AwsHostIsNameTagBox")));
+
+    [Fact]
+    public Task Ticking_host_is_a_name_tag_builds_the_flag_and_a_host_that_cannot_be_a_tag_is_said_as_it_is_typed() => _ui.Run(() =>
+    {
+        var dialog = ShowOnAws();
+        try
+        {
+            ConnectionEditorProbe.Type(dialog, "AwsProfile", "work");
+            ConnectionEditorProbe.Type(dialog, "AwsBastionName", "db-bastion");
+            var box = HostIsNameTagBox(dialog);
+            Assert.True(box.IsVisible);
+            Assert.NotEqual(true, box.IsChecked);
+            Assert.False(dialog.BuildConnection().AwsTunnel!.HostIsNameTag);
+            Assert.False(TunnelProblem(dialog).IsVisible);
+
+            box.IsChecked = true;
+            Pump(dialog);
+
+            Assert.True(dialog.BuildConnection().AwsTunnel!.HostIsNameTag);
+            Assert.Equal(AwsFields(dialog).Tunnel, dialog.BuildConnection().AwsTunnel);
+            // A new connection starts on the engine's default host, which is a tag like any other text.
+            Assert.False(TunnelProblem(dialog).IsVisible);
+
+            // Host lives on the Connection tab: what the tunnel makes of it is said on the Tunnel tab's line
+            // as it is typed, not first at Save.
+            ConnectionEditorProbe.Open(dialog, "Connection");
+            ConnectionEditorProbe.Type(dialog, "Host", "db-a,db-b");
+
+            Assert.True(TunnelProblem(dialog).IsVisible);
+            Assert.Equal("A Name tag holding a comma can't be looked up.", TunnelProblem(dialog).Text);
+
+            ConnectionEditorProbe.Type(dialog, "Host", "db-server");
+
+            Assert.False(TunnelProblem(dialog).IsVisible);
+            Assert.Equal("db-server", dialog.BuildConnection().Host);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    [Fact]
+    public Task A_saved_name_tag_lookup_loads_ticked_and_a_comma_in_host_refuses_the_save() => _ui.Run(() =>
+    {
+        var lookedUp = Bastion with { HostIsNameTag = true };
+        var dialog = ConnectionEditorProbe.Show(Saved("sqlserver", port: 1433) with { Host = "db-a,db-b", AwsTunnel = lookedUp });
+        var closed = false;
+        dialog.Closed += (_, _) => closed = true;
+        try
+        {
+            Assert.Equal(true, HostIsNameTagBox(dialog).IsChecked);
+            Assert.Equal(lookedUp, dialog.BuildConnection().AwsTunnel);
+            Assert.Equal("A Name tag holding a comma can't be looked up.", TunnelProblem(dialog).Text);
+
+            PressSave(dialog);
+
+            Assert.False(closed);
+            Assert.True(dialog.FindControl<TabItem>("TunnelTab")!.IsSelected);
+            Assert.Equal("A Name tag holding a comma can't be looked up.", TunnelProblem(dialog).Text);
+
+            // Said as it is typed: the Host edit on the Connection tab clears the Tunnel tab's line.
+            ConnectionEditorProbe.Open(dialog, "Connection");
+            ConnectionEditorProbe.Type(dialog, "Host", "db-server");
+            Assert.False(TunnelProblem(dialog).IsVisible);
+
+            PressSave(dialog);
+            Assert.True(closed);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    /// <summary>The control alone: withdrawing the offer changes what a ticked box builds, so it is reported
+    /// as an edit — the dialog then re-reads the tunnel and what it is missing. An unticked box builds the same
+    /// either way and reports nothing.</summary>
+    [Fact]
+    public Task Withdrawing_the_host_lookup_from_a_ticked_box_builds_it_off_and_reports_the_change() => _ui.Run(() =>
+    {
+        var fields = new AwsTunnelFields();
+        var changes = 0;
+        fields.Changed += (_, _) => changes++;
+
+        fields.Load(Bastion);
+        fields.HostLookupOffered = false;
+        Assert.Equal(0, changes);
+        fields.HostLookupOffered = true;
+        Assert.Equal(0, changes);
+
+        fields.Load(Bastion with { HostIsNameTag = true });
+        Assert.Equal(0, changes);
+        Assert.True(fields.Tunnel.HostIsNameTag);
+
+        fields.HostLookupOffered = false;
+
+        Assert.Equal(1, changes);
+        Assert.Equal(Bastion, fields.Tunnel);
+
+        fields.HostLookupOffered = true;
+
+        Assert.Equal(2, changes);
+        Assert.True(fields.Tunnel.HostIsNameTag);
+    });
+
+    [Fact]
+    public Task A_saved_name_tag_lookup_with_a_blank_host_says_host_is_required() => _ui.Run(() =>
+    {
+        var dialog = ConnectionEditorProbe.Show(
+            Saved("sqlserver", port: 1433) with { Host = "", AwsTunnel = Bastion with { HostIsNameTag = true } });
+        var closed = false;
+        dialog.Closed += (_, _) => closed = true;
+        try
+        {
+            Assert.True(TunnelProblem(dialog).IsVisible);
+            Assert.Equal("Host is required: with the lookup on, it is the server instance's Name tag.", TunnelProblem(dialog).Text);
+
+            PressSave(dialog);
+
+            Assert.False(closed);
+            Assert.True(dialog.FindControl<TabItem>("TunnelTab")!.IsSelected);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    /// <summary>Elasticsearch still uses Host as a name through a tunnel (certificate, Host header), so a tag
+    /// there is not offered — and a ticked box is not saved for it.</summary>
+    [Fact]
+    public Task An_engine_that_uses_the_host_name_through_a_tunnel_is_not_offered_the_lookup_and_saves_it_off() => _ui.Run(() =>
+    {
+        var dialog = ShowOnAws();
+        try
+        {
+            ConnectionEditorProbe.Type(dialog, "AwsProfile", "work");
+            ConnectionEditorProbe.Type(dialog, "AwsBastionName", "db-bastion");
+            HostIsNameTagBox(dialog).IsChecked = true;
+            Pump(dialog);
+            Assert.True(dialog.BuildConnection().AwsTunnel!.HostIsNameTag);
+
+            ConnectionEditorProbe.Combo(dialog, "ProviderBox").SelectedIndex = Elasticsearch;
+            Pump(dialog);
+
+            Assert.True(Visible(dialog, "AwsFields"));
+            Assert.False(HostIsNameTagBox(dialog).IsVisible);
+            var built = dialog.BuildConnection();
+            Assert.Equal("elasticsearch", built.ProviderId);
+            Assert.Equal(new AwsTunnel { Profile = "work", BastionName = "db-bastion" }, built.AwsTunnel);
+            Assert.False(TunnelProblem(dialog).IsVisible);
+
+            // An engine whose driver only dials the loopback end is offered it again.
+            ConnectionEditorProbe.Combo(dialog, "ProviderBox").SelectedIndex = 1;
+            Pump(dialog);
+
+            Assert.True(HostIsNameTagBox(dialog).IsVisible);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    [Fact]
+    public Task A_sql_server_named_instance_behind_an_aws_tunnel_is_refused_at_save() => _ui.Run(() =>
+    {
+        var dialog = ConnectionEditorProbe.Show(
+            Saved("sqlserver", port: 1433) with { Host = @"sql01\REPORTING", AwsTunnel = Bastion });
+        var closed = false;
+        dialog.Closed += (_, _) => closed = true;
+        try
+        {
+            PressSave(dialog);
+
+            Assert.False(closed);
+            Assert.True(dialog.FindControl<TabItem>("TunnelTab")!.IsSelected);
+            Assert.Equal(AwsTunnelForm.Problem(Bastion, @"sql01\REPORTING"), TunnelProblem(dialog).Text);
+            Assert.Contains("AWS Session Manager tunnel", TunnelProblem(dialog).Text);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    [Fact]
+    public Task Picking_a_profile_with_a_known_region_fills_a_blank_region() => _ui.Run(() =>
+    {
+        var dialog = ShowOnAws();
+        try
+        {
+            var changes = 0;
+            AwsFields(dialog).Changed += (_, _) => changes++;
+
+            ConnectionEditorProbe.Editor<ComboBox>(dialog, "AwsProfile").SelectedIndex = 0;   // dev, region eu-west-1
+
+            Assert.Equal("dev", ConnectionEditorProbe.Text(dialog, "AwsProfile"));
+            Assert.Equal("eu-west-1", ConnectionEditorProbe.Text(dialog, "AwsRegion"));
+            Assert.Equal("dev", dialog.BuildConnection().AwsTunnel!.Profile);
+            Assert.Equal("eu-west-1", dialog.BuildConnection().AwsTunnel!.Region);
+            // One edit, one event: the fill is part of the pick.
+            Assert.Equal(1, changes);
+
+            // A profile with no region of its own takes the fill back out rather than leaving dev's behind.
+            ConnectionEditorProbe.Editor<ComboBox>(dialog, "AwsProfile").SelectedIndex = 1;   // ci
+            Assert.Equal("", ConnectionEditorProbe.Text(dialog, "AwsRegion"));
+            Assert.Null(dialog.BuildConnection().AwsTunnel!.Region);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    [Fact]
+    public Task Picking_a_profile_leaves_a_typed_tunnel_region_alone() => _ui.Run(() =>
+    {
+        var dialog = ShowOnAws();
+        try
+        {
+            ConnectionEditorProbe.Type(dialog, "AwsRegion", "ap-south-1");
+
+            ConnectionEditorProbe.Editor<ComboBox>(dialog, "AwsProfile").SelectedIndex = 0;   // dev, region eu-west-1
+
+            Assert.Equal("ap-south-1", ConnectionEditorProbe.Text(dialog, "AwsRegion"));
+            Assert.Equal(new AwsTunnel { Profile = "dev", Region = "ap-south-1", BastionName = "" },
+                dialog.BuildConnection().AwsTunnel);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    [Fact]
+    public Task Typing_a_known_profile_fills_the_tunnel_region_and_typing_on_takes_it_back_out() => _ui.Run(() =>
+    {
+        var dialog = ShowOnAws();
+        try
+        {
+            ConnectionEditorProbe.Type(dialog, "AwsProfile", "dev");
+            Assert.Equal("eu-west-1", dialog.BuildConnection().AwsTunnel!.Region);
+
+            ConnectionEditorProbe.Type(dialog, "AwsProfile", "dev-other");
+            Assert.Equal("dev-other", dialog.BuildConnection().AwsTunnel!.Profile);
+            Assert.Null(dialog.BuildConnection().AwsTunnel!.Region);
+            Assert.Equal("", ConnectionEditorProbe.Text(dialog, "AwsRegion"));
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    [Fact]
+    public Task An_existing_aws_connection_opens_on_its_tunnel_and_saves_it_back() => _ui.Run(() =>
+    {
+        var saved = Saved("postgres", port: 5432) with { AwsTunnel = Bastion };
+        var dialog = ConnectionEditorProbe.Dialog(saved);
+
+        Assert.Equal(TunnelAws, ConnectionEditorProbe.Combo(dialog, "TunnelKindBox").SelectedIndex);
+        Assert.True(Visible(dialog, "AwsFields"));
+        Assert.False(Visible(dialog, "SshGroup"));
+        Assert.Equal("work", ConnectionEditorProbe.Text(dialog, "AwsProfile"));
+        Assert.Equal("eu-west-1", ConnectionEditorProbe.Text(dialog, "AwsRegion"));
+        Assert.Equal("db-bastion", ConnectionEditorProbe.Editor<TextBox>(dialog, "AwsBastionName").Text);
+        Assert.Equal("prod", ConnectionEditorProbe.Editor<TextBox>(dialog, "AwsBastionEnvironment").Text);
+        Assert.False(TunnelProblem(dialog).IsVisible);
+
+        var built = dialog.BuildConnection();
+        Assert.Equal(saved.Id, built.Id);
+        Assert.Equal(Bastion, built.AwsTunnel);
+        Assert.Null(built.SshTunnel);
+
+        // Picking None is how a tunnel is removed.
+        PickTunnel(dialog, TunnelNone);
+        Assert.Null(dialog.BuildConnection().AwsTunnel);
+    });
+
+    /// <summary>A saved blank Region means "the CLI resolves it". Opening the dialog must not fill it from the
+    /// profile's config section — that would change the saved route, and so the pool, on an untouched save.</summary>
+    [Fact]
+    public Task Opening_a_saved_blank_region_does_not_fill_it_from_the_profile() => _ui.Run(() =>
+    {
+        var tunnel = new AwsTunnel { Profile = "dev", BastionName = "db-bastion" };   // dev's region is eu-west-1
+        var dialog = ConnectionEditorProbe.Dialog(Saved("postgres", port: 5432) with { AwsTunnel = tunnel });
+
+        Assert.Equal("dev", ConnectionEditorProbe.Text(dialog, "AwsProfile"));
+        Assert.Equal("", ConnectionEditorProbe.Text(dialog, "AwsRegion"));
+        Assert.Equal(tunnel, dialog.BuildConnection().AwsTunnel);
+    });
+
+    /// <summary>The SSH half of the tab after the checkbox became a picker: a saved SSH connection opens on
+    /// SSH with its fields filled, saves back the same tunnel with its pinned host key, and loses the tunnel
+    /// only when the picker is moved off SSH.</summary>
+    [Fact]
+    public Task An_existing_ssh_connection_opens_on_ssh_and_saves_back_the_same_tunnel() => _ui.Run(() =>
+    {
+        var ssh = new SshTunnel
+        {
+            Host = "bastion.example",
+            Port = 2222,
+            User = "jump",
+            Auth = SshAuthKind.PrivateKey,
+            PrivateKeyPath = "~/.ssh/id_ed25519",
+            HostKeyFingerprint = "SHA256:pinned",
+        };
+        var dialog = ConnectionEditorProbe.Dialog(Saved("postgres", port: 5432) with { SshTunnel = ssh });
+
+        Assert.Equal(TunnelSsh, ConnectionEditorProbe.Combo(dialog, "TunnelKindBox").SelectedIndex);
+        Assert.True(Visible(dialog, "SshGroup"));
+        Assert.False(Visible(dialog, "AwsFields"));
+        Assert.Equal("bastion.example", dialog.FindControl<TextBox>("SshHostBox")!.Text);
+        Assert.Equal("2222", dialog.FindControl<TextBox>("SshPortBox")!.Text);
+        Assert.Equal("jump", dialog.FindControl<TextBox>("SshUserBox")!.Text);
+        Assert.Equal("SHA256:pinned", dialog.FindControl<SelectableTextBlock>("SshHostKeyText")!.Text);
+        Assert.True(dialog.FindControl<Button>("SshForgetButton")!.IsEnabled);
+
+        Assert.Equal(ssh, dialog.BuildConnection().SshTunnel);
+        Assert.Null(dialog.BuildConnection().AwsTunnel);
+
+        // Away and back: the fields and the pin are still there.
+        PickTunnel(dialog, TunnelAws);
+        Assert.Null(dialog.BuildConnection().SshTunnel);
+        PickTunnel(dialog, TunnelSsh);
+        Assert.Equal(ssh, dialog.BuildConnection().SshTunnel);
+    });
+
+    [Fact]
+    public Task An_ssh_tunnel_with_no_host_is_still_refused_at_save() => _ui.Run(() =>
+    {
+        var dialog = ConnectionEditorProbe.Show();
+        var closed = false;
+        dialog.Closed += (_, _) => closed = true;
+        try
+        {
+            PickTunnel(dialog, TunnelSsh);
+            Assert.Equal("SSH host is required.", TunnelProblem(dialog).Text);
+
+            PressSave(dialog);
+
+            Assert.False(closed);
+            Assert.True(dialog.FindControl<TabItem>("TunnelTab")!.IsSelected);
+            Assert.Equal("SSH host is required.", TunnelProblem(dialog).Text);
+
+            // None has nothing to be missing: the same press saves.
+            PickTunnel(dialog, TunnelNone);
+            Assert.False(TunnelProblem(dialog).IsVisible);
+            PressSave(dialog);
+            Assert.True(closed);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    // What Save hands back: the record and what to do with the stored SSH secret. Read off the dialog's own
+    // result, so these hold the hand-off itself and not a second reading of the boxes.
+
+    private static readonly SshTunnel PinnedSsh = new()
+    {
+        Host = "bastion.example",
+        Port = 22,
+        User = "jump",
+        HostKeyFingerprint = "SHA256:pinned",
+    };
+
+    /// <summary>The dialog opened the way the app opens it — modally, over an owner — so pressing Save
+    /// completes the task with the result.</summary>
+    private static (ConnectionDialog Dialog, Task<ConnectionDialogResult?> Result, Window Owner) ShowModal(
+        ConnectionInfo existing, string? sshSecret)
+    {
+        var owner = new Window { Width = 600, Height = 950 };
+        owner.Show();
+        var dialog = new ConnectionDialog(existing, null, (_, _, _, _) => Task.FromResult(false),
+            providers: ConnectionEditorProbe.Registry(), existingSshSecret: sshSecret,
+            awsProfiles: () => ConnectionEditorProbe.Profiles)
+        {
+            Width = 560,
+            Height = 900,
+        };
+        var result = dialog.ShowDialog<ConnectionDialogResult?>(owner);
+        Pump(dialog);
+        return (dialog, result, owner);
+    }
+
+    [Fact]
+    public Task Saving_an_untouched_ssh_connection_hands_back_its_tunnel_and_leaves_the_stored_secret_alone() => _ui.Run(() =>
+    {
+        var (dialog, result, owner) = ShowModal(Saved("postgres", port: 5432) with { SshTunnel = PinnedSsh }, "ssh-pw");
+        try
+        {
+            Assert.Equal("ssh-pw", dialog.FindControl<TextBox>("SshPasswordBox")!.Text);
+
+            PressSave(dialog);
+
+            Assert.True(result.IsCompletedSuccessfully);
+            var saved = result.Result!;
+            Assert.Equal(PinnedSsh, saved.Connection.SshTunnel);   // the pinned host key included
+            Assert.Null(saved.Connection.AwsTunnel);
+            Assert.Null(saved.SshSecret);                          // null = leave the keychain alone
+            Assert.False(saved.ForgetHostKey);
+            Assert.False(saved.Delete);
+        }
+        finally
+        {
+            ConnectionEditorProbe.Close(dialog);
+            owner.Close();
+        }
+    });
+
+    /// <summary>Moving the picker off SSH is what unticking the old checkbox was: the SSH tunnel is not saved
+    /// and its stored secret is removed (an empty secret deletes it) — and the record carries the AWS tunnel
+    /// instead, never both.</summary>
+    [Fact]
+    public Task Switching_an_ssh_connection_to_aws_saves_the_aws_tunnel_and_removes_the_stored_ssh_secret() => _ui.Run(() =>
+    {
+        var (dialog, result, owner) = ShowModal(Saved("postgres", port: 5432) with { SshTunnel = PinnedSsh }, "ssh-pw");
+        try
+        {
+            PickTunnel(dialog, TunnelAws);
+            ConnectionEditorProbe.Open(dialog, "Tunnel");
+            ConnectionEditorProbe.Type(dialog, "AwsProfile", "work");
+            ConnectionEditorProbe.Type(dialog, "AwsBastionName", "db-bastion");
+
+            PressSave(dialog);
+
+            Assert.True(result.IsCompletedSuccessfully);
+            var saved = result.Result!;
+            Assert.Null(saved.Connection.SshTunnel);
+            Assert.Equal(new AwsTunnel { Profile = "work", BastionName = "db-bastion" }, saved.Connection.AwsTunnel);
+            Assert.Equal("", saved.SshSecret);
+        }
+        finally
+        {
+            ConnectionEditorProbe.Close(dialog);
+            owner.Close();
+        }
+    });
+
+    [Fact]
+    public Task Saving_an_aws_connection_hands_back_no_ssh_secret_to_store_or_remove() => _ui.Run(() =>
+    {
+        var (dialog, result, owner) = ShowModal(Saved("postgres", port: 5432) with { AwsTunnel = Bastion }, sshSecret: null);
+        try
+        {
+            PressSave(dialog);
+
+            Assert.True(result.IsCompletedSuccessfully);
+            var saved = result.Result!;
+            Assert.Equal(Bastion, saved.Connection.AwsTunnel);
+            Assert.Null(saved.Connection.SshTunnel);
+            // There is no secret for an AWS tunnel, and there never was an SSH one: the keychain is not touched.
+            Assert.Null(saved.SshSecret);
+        }
+        finally
+        {
+            ConnectionEditorProbe.Close(dialog);
+            owner.Close();
+        }
+    });
+
+    /// <summary>DynamoDB has no host and port to forward: the tab is hidden, neither tunnel is saved even with
+    /// the picker left on one, and the hidden tab's missing values do not stand in the way of Save.</summary>
+    [Fact]
+    public Task Dynamodb_hides_the_tunnel_tab_saves_no_tunnel_and_is_not_stopped_by_it() => _ui.Run(() =>
+    {
+        var dialog = ConnectionEditorProbe.Show();
+        var closed = false;
+        dialog.Closed += (_, _) => closed = true;
+        try
+        {
+            PickTunnel(dialog, TunnelAws);   // blank profile: a problem on an engine that takes a tunnel
+            Assert.NotNull(dialog.BuildConnection().AwsTunnel);
+
+            ConnectionEditorProbe.Combo(dialog, "ProviderBox").SelectedIndex = DynamoDb;
+
+            Assert.False(Visible(dialog, "TunnelTab"));
+            Assert.Null(dialog.BuildConnection().AwsTunnel);
+            Assert.Null(dialog.BuildConnection().SshTunnel);
+
+            PressSave(dialog);
+            Assert.True(closed);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
+    /// <summary>Test hands the dialog's record on as built — the AWS tunnel and no SSH secret — and an edit to
+    /// an AWS field afterwards abandons the running test: what it is testing is no longer what is on screen.
+    /// Each of the ways a box changes: typed into a text box, typed into a dropdown, picked from one.</summary>
+    [Theory]
+    [InlineData("type the bastion")]
+    [InlineData("type the environment")]
+    [InlineData("type the profile")]
+    [InlineData("type the region")]
+    [InlineData("pick a profile")]
+    [InlineData("pick a region")]
+    public Task Test_takes_the_aws_tunnel_and_an_edit_to_an_aws_field_abandons_it(string edit) => _ui.Run(() =>
+    {
+        ConnectionInfo? tested = null;
+        string? sshSecret = "unset";
+        var calls = 0;
+        var never = new TaskCompletionSource<bool>();
+        var dialog = new ConnectionDialog(
+            Saved("postgres", port: 5432) with { AwsTunnel = Bastion }, null,
+            (info, _, secret, _) =>
+            {
+                calls++;
+                tested = info;
+                sshSecret = secret;
+                return never.Task;
+            },
+            providers: ConnectionEditorProbe.Registry(), awsProfiles: () => ConnectionEditorProbe.Profiles)
+        {
+            Width = 560,
+            Height = 900,
+        };
+        dialog.Show();
+        ConnectionEditorProbe.Open(dialog, "Tunnel");
+        try
+        {
+            var test = dialog.FindControl<Button>("TestButton")!;
+            test.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(dialog);
+
+            Assert.Equal(1, calls);
+            Assert.Equal(Bastion, tested!.AwsTunnel);
+            Assert.Null(tested.SshTunnel);
+            Assert.Equal("", sshSecret);
+            Assert.Equal("Stop", test.Content);
+
+            // Opening another tab changes nothing, so the test goes on.
+            ConnectionEditorProbe.Open(dialog, "Safety");
+            ConnectionEditorProbe.Open(dialog, "Tunnel");
+            Assert.Equal("Stop", test.Content);
+
+            switch (edit)
+            {
+                case "type the bastion": ConnectionEditorProbe.Type(dialog, "AwsBastionName", "db-bastion-2"); break;
+                case "type the environment": ConnectionEditorProbe.Type(dialog, "AwsBastionEnvironment", "staging"); break;
+                case "type the profile": ConnectionEditorProbe.Type(dialog, "AwsProfile", "work-admin"); break;
+                case "type the region": ConnectionEditorProbe.Type(dialog, "AwsRegion", "eu-central-1"); break;
+                case "pick a profile": ConnectionEditorProbe.Editor<ComboBox>(dialog, "AwsProfile").SelectedIndex = 1; break;
+                default:
+                    ConnectionEditorProbe.Editor<ComboBox>(dialog, "AwsRegion").SelectedIndex =
+                        Array.FindIndex(SuggestionItems(dialog, "AwsRegion"), i => i.ToString() == "eu-central-1");
+                    break;
+            }
+            Pump(dialog);
+
+            // The edit reached the record, and the test that was running on the old one is gone.
+            Assert.NotEqual(Bastion, dialog.BuildConnection().AwsTunnel);
+            Assert.Equal("Test", test.Content);
+        }
+        finally { ConnectionEditorProbe.Close(dialog); }
+    });
+
     // ---- Browse Azure ----------------------------------------------------------------------------
 
     [Fact]
@@ -994,7 +1730,7 @@ public class ConnectionEditorTests
             Assert.Equal(new[] { "Host", "Port", "User", extra }, ConnectionEditorProbe.FieldKeys(dialog));
             Assert.Equal("9200", ConnectionEditorProbe.Editor<TextBox>(dialog, "Port").Text);
             Assert.True(Visible(dialog, "TlsGroup"));
-            Assert.True(Visible(dialog, "SshTab"));
+            Assert.True(Visible(dialog, "TunnelTab"));
             Assert.False(Visible(dialog, "ManualCommitBox"));
             Assert.False(Visible(dialog, "TimeZoneGroup"));
             Assert.False(Visible(dialog, "ScanGroup"));
@@ -1183,9 +1919,13 @@ internal static class ConnectionEditorProbe
     /// <summary>A dialog over the app's real registry, so the engine list under test is the one this build
     /// composed. The test delegate is never invoked from here: nothing presses Test.</summary>
     public static ConnectionDialog Dialog(ConnectionInfo? existing = null, IAzureCatalog? azure = null)
-        => new(existing, null, (_, _, _, _) => Task.FromResult(false), providers: Registry(), azure: azure);
+        => new(existing, null, (_, _, _, _) => Task.FromResult(false), providers: Registry(), azure: azure,
+            // The Tunnel tab's AWS fields are offered the same test profiles: the default reads this machine's
+            // ~/.aws/config, which a test must never do.
+            awsProfiles: () => Profiles);
 
-    /// <summary>The AWS profiles the DynamoDB editor is offered here: one with a region, one without.</summary>
+    /// <summary>The AWS profiles the DynamoDB editor — and the Tunnel tab's AWS fields — are offered here: one
+    /// with a region, one without.</summary>
     public static readonly IReadOnlyList<AwsConfigProfile> Profiles =
         [new AwsConfigProfile("dev", "eu-west-1"), new AwsConfigProfile("ci", null)];
 

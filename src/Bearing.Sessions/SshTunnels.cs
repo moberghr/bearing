@@ -600,8 +600,12 @@ internal sealed class SharedSshClient
 /// owner drop it so the next acquire opens a fresh tunnel.
 /// </para>
 /// </summary>
-public sealed class SshTunnelHandle : IAsyncDisposable
+public sealed class SshTunnelHandle : ITunnelHandle
 {
+    /// <summary>True: a dropped SSH session is something that broke, so the connection is marked failed and the
+    /// tab says so — unlike an AWS Session Manager session, which the service ends by design.</summary>
+    public bool LossIsFailure => true;
+
     private readonly SharedSshClient _session;
     private readonly ForwardedPortLocal _forward;
     private readonly object _gate = new();

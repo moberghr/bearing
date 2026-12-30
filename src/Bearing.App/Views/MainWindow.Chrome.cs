@@ -225,25 +225,13 @@ public partial class MainWindow
         NewTabAndFocus();   // the same call the + button makes, so focus lands in the new buffer
     }
 
-    /// <summary>
-    /// Turn a tab's header into an editable box and put the caret in it. The box is already in the template
-    /// (hidden), so it can only be focused once a layout pass has made it visible — hence the posted lookup
-    /// rather than a Focus() call here.
-    /// </summary>
+    /// <summary>Turn a tab's header into an editable box and put the caret in it (<see cref="InlineRename"/>).</summary>
     private void BeginTabRename(EditorTabViewModel tab)
     {
         tab.BeginRename();
-        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-        {
-            // Both strips: the box lives in whichever row the tab is in, and looking only in the unpinned
-            // one left a pinned rename with IsRenaming set and no box to clear it.
-            var box = new[] { PinnedTabStrip, TabStrip }
-                .SelectMany(strip => strip.GetVisualDescendants().OfType<TextBox>())
-                .FirstOrDefault(b => ReferenceEquals(b.DataContext, tab));
-            if (box is null) return;
-            box.Focus();
-            box.SelectAll();
-        }, DispatcherPriority.Loaded);
+        // Both strips: the box lives in whichever row the tab is in, and looking only in the unpinned one left a
+        // pinned rename with IsRenaming set and no box to clear it.
+        InlineRename.FocusBoxWhenShown(tab, PinnedTabStrip, TabStrip);
     }
 
     private async void OnTabRenameKeyDown(object? sender, KeyEventArgs e)

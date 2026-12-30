@@ -44,7 +44,7 @@ not part of `SamePool`/`SameConnection`.
   | Quit, close tab | Ask now, roll back later (`AskAsync` … `RollbackAsync`) — other prompts may still cancel |
   | Pool-rebuilding edit, manual commit turned off, connection/project/script deleted | Roll back and report |
   | Idle sweep | Roll back past threshold |
-  | SSH tunnel lost (`IConnectionSessionManager.TunnelLost`) | Roll back that pool's transactions and report |
+  | Tunnel lost — SSH or AWS Session Manager (`IConnectionSessionManager.TunnelLost`) | Roll back that pool's transactions and report |
 
   Every route that removes a tab or disposes/retires/re-keys a session must decide what happens to an open
   transaction (`RollbackForTabsAsync`). A project *switch* parks tabs and is safe.

@@ -186,16 +186,19 @@
                    VerticalAlignment="Center" Margin="8,0,0,0" FontSize="13"
                    Foreground="{DynamicResource Text.Faint}"
                    ToolTip.Tip="{x:Static app:AppVersion.Full}"/>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <!-- A DockPanel, not a horizontal StackPanel: the segments take what they need and the status message
+             fills the rest, so it is cut at the bar's real edge (#211). A StackPanel measures its children
+             unbounded, which left the message a fixed MaxWidth and a hard clip on a narrow window. -->
+        <DockPanel x:Name="StatusSegments" LastChildFill="True" VerticalAlignment="Center">
           <!-- Environment: its name in the light env colour. No coloured dot: it read as a connection-state light (that is ConnectionBeacon's job, §9.3a). -->
-          <StackPanel x:Name="StatusEnvironment" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+          <StackPanel x:Name="StatusEnvironment" DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
                       IsVisible="{Binding Connections.ActiveEnvironmentLabel, Converter={x:Static ObjectConverters.IsNotNull}}">
             <TextBlock Classes="status env" Text="{Binding Connections.ActiveEnvironmentLabel}"
                        Foreground="{Binding Connections.ActiveConnectionColor, Converter={x:Static conv:EnvironmentBrushConverter.Instance}, ConverterParameter=label}"/>
             <Border Classes="sep"/>
           </StackPanel>
           <!-- connection › database -->
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center"
                       IsVisible="{Binding Connections.SelectedTabConnection, Converter={x:Static ObjectConverters.IsNotNull}}">
             <TextBlock Classes="status" Foreground="{DynamicResource Text.Primary}"
                        Text="{Binding Connections.SelectedTabConnection.Name, FallbackValue=''}"/>
@@ -204,19 +207,19 @@
             <TextBlock Classes="status" Text="{Binding Connections.SelectedTabDatabase}"/>
           </StackPanel>
           <!-- Safety note, from the connection's settings (read-only / writes ask). -->
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center"
                       IsVisible="{Binding Connections.SafetyNote, Converter={x:Static ObjectConverters.IsNotNull}}">
             <Border Classes="sep"/>
             <TextBlock x:Name="StatusSafetyNote" Classes="status" Text="{Binding Connections.SafetyNote}"/>
           </StackPanel>
-          <!-- The last status message: refusals, failures, "Saved". -->
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
-                      IsVisible="{Binding StatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-            <Border Classes="sep"/>
-            <TextBlock x:Name="StatusMessage" Classes="status" Text="{Binding StatusText}"
-                       TextTrimming="CharacterEllipsis" MaxWidth="700"/>
-          </StackPanel>
-        </StackPanel>
+          <!-- The last status message: refusals, failures, "Saved". Fills the rest of the bar; the whole
+               message is in its tooltip and behind "Copy message" (StatusMessageText). -->
+          <DockPanel LastChildFill="True" VerticalAlignment="Center"
+                     IsVisible="{Binding StatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+            <Border Classes="sep" DockPanel.Dock="Left"/>
+            <controls:StatusMessageText x:Name="StatusMessage" Classes="status" Text="{Binding StatusText}"/>
+          </DockPanel>
+        </DockPanel>
       </DockPanel>
     </Border>
 

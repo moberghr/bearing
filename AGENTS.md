@@ -33,7 +33,7 @@ Bearing is a cross-platform **Avalonia 12.1 desktop** SQL query tool & script ma
   | `./build/test-db-mssql.sh` | SQL Server on 1433 |
   | `./build/test-db-mysql.sh` | MariaDB on 13306, MySQL on 13307 |
   | `./build/test-db-dynamodb.sh` | DynamoDB Local on 18000 |
-  | `./build/test-db-search.sh` | Elasticsearch on 19200 and 19202 (secured), OpenSearch on 19201 |
+  | `./build/test-db-search.sh` | Elasticsearch on 19200, 19202 (secured) and 19203 (6.8), OpenSearch on 19201 |
   | `./build/test-ssh.sh` | SSH bastion in front of the MariaDB container (start that one first) |
 
 - **A green CI run does not cover everything.** CI does not run `Bearing.Cli.Tests`, and it starts no SQL Server, so those
@@ -84,6 +84,7 @@ All in `.claude/rules/`. Read the file before you change that area.
 | `transactions.md` | §1.10 | manual commit, closing tabs, dropping sessions |
 | `query-log.md` | §1.3, §1.3a, §1.6 | the query log, redaction, audit export, `:name` and `@set` variables |
 | `ssh-tunnel.md` | §1.12 | SSH tunnels and host keys |
+| `aws-tunnel.md` | §1.13 | AWS Session Manager tunnels, `aws` CLI sign-in |
 | `cli.md` | §1.11 to §1.11e | the `bearing` command, exposed connections |
 | `releases.md` | §9.6, §9.6a, §1.11f | packaging, updates, versioning, the Windows installer |
 | `completion.md` | §9.5, §9.11 | SQL completion, go to definition |

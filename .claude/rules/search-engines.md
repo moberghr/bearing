@@ -24,13 +24,18 @@ paths:
   sentence, never "canceled": `SearchTransportException` is terminal in `SearchErrors.Classify` / `ToQueryError`.
   Through an SSH tunnel the socket dials the loopback end but the request names the **real host** — certificate,
   SNI, `Host` and signature are the real server's (`IDbProvider.CreateConnectionFactory(…, TunnelEndpoint)`,
-  `SshTunnelHandle.Endpoint`; the old host-rewriting `Route` is gone).
+  `ITunnelHandle.Endpoint` — an SSH forward's or an AWS Session Manager session's, §1.13; the old host-rewriting
+  `Route` is gone).
 - **Sign-in is chosen by the credential kind and the Authentication field, never by whether a secret is present**
   (the dialog's Test hands over the password box whatever the kind): Basic; `Authorization: ApiKey <secret>` with no
   user (Elasticsearch, Authentication "API key"); no header when user and secret are both blank (`SearchAuthMethod.None`,
   so a 401 says the connection has no user or password, not that credentials were refused); `AwsProfile` is
-  never Basic or ApiKey. The API key and the password live in `ISecretStore` like any password (§1.1). 401 is
-  `Authentication`; 403 is a privilege. A saved change to how a pool signs in — the credential kind, Elasticsearch's
+  never Basic or ApiKey. The API key and the password live in `ISecretStore` like any password (§1.1). **A 401 with a
+  `WWW-Authenticate` challenge is `Authentication`** (Elasticsearch sends one on every sign-in failure, measured on
+  9.5.6); **a 401 without one did not ask for sign-in** (AWS refusing a path, #209): the server's scrubbed reason
+  (`SearchErrors.NoChallengeError`, a top-level `Message` read too), code `HTTP 401`, `Unknown` — so no password
+  prompt (`AuthRetry`). A server configured to send no challenge therefore gets that sentence, and no re-prompt,
+  for a wrong password too (known consequence). 403 is a privilege. A saved change to how a pool signs in — the credential kind, Elasticsearch's
   Authentication, OpenSearch's Region (`ProviderTraits.PoolOptions`) — fails the App's `SamePool` and evicts the live
   pool (tree and schema kept); the other engines' `SamePool` is unchanged. Error text goes through `SearchErrors.Scrub` (`Authorization` values,
   tokens, `api_key=`/`password=`, URL user-info, SigV4 `Credential=`/`Signature=`, then DynamoDB's scrub).
@@ -75,7 +80,20 @@ paths:
 Providers `elasticsearch` and `opensearch`, **query-only**, over one implementation (`SearchProvider`,
 `SearchEngine`) on plain `HttpClient` + JSON — no client library, no package. Two ids because a provider is paired
 with its dialect by id (`ProviderTraits`), and the two differ in quoting, endpoints, statement lists and sign-in.
-Measured against Elasticsearch 9.5.6 and OpenSearch 3.10.0 containers (`SearchLiveTests`). Security: §1.9d.
+Measured against Elasticsearch 9.5.6 and OpenSearch 3.10.0 containers (`SearchLiveTests`), and Elasticsearch 6.8.23
+(`SearchLegacyLiveTests`). Security: §1.9d.
+- **Versions (#209, user decision 2026-12-20): Elasticsearch 6.8 and later.** `GET /` is read once per factory
+  (`SearchConnectionFactory.ServerAsync`, primed by the connection test; Elasticsearch only — OpenSearch is never
+  asked and no `SearchServer` decision applies to it; the `status` filter, the typed-mapping guard and the 401 rule below are shared by both engines). Every decision is the pure `SearchServer`'s: below **6.8** refused naming the
+  version (`SearchServerTooOldException`, at Test and before any reader/executor request); `_cat/indices` without
+  `expand_wildcards` below **7.7** (it answers 400); mappings with `include_type_name=false` on **6.x** (else typed;
+  sent on 6.x only — 8.0 removed it); SQL, its cursor and its close under **`/_xpack/sql`** on 6.x (`POST /_sql` is a
+  405 there); **ES|QL refused unsent below 8.11**; **SQL refused unsent on an OSS build** (`build_flavor: oss`). An
+  unknown version (an unreadable body, a `distribution` other than `elasticsearch`, a root answering 403/404/405 —
+  kept — or another 4xx or a 401 without a challenge — asked again next call) is today's requests, never a refusal
+  on a guess; a root answering 5xx/429 fails the call naming `GET /` (`RootUnreadSentence`) rather than guess the
+  paths. The connection test's fresh root answer replaces a kept one. 7.0–7.6 were
+  probed once (7.6.2), not in the live suite. No Open Distro SQL.
 - **One door:** every request (executor, reader, Test) goes through `SearchConnectionFactory.SendAsync` — scheme,
   `Prefer`, redirects, 401 and signing live there; never hold the `HttpClient` around it. Answers cap at 64 MB
   (declared, chunked and decompressed bytes alike). Port 0 = 9200; any other port outside 1–65535 is refused.
@@ -98,7 +116,7 @@ Measured against Elasticsearch 9.5.6 and OpenSearch 3.10.0 containers (`SearchLi
   is not applied (cutting would hide rows nothing can fetch again); a host that must cap trims and says so
   (`BearingHost.Capped`). Count is never offered.
 - **A cursor nobody will read on is closed** (`IQueryExecutor.ReleaseContinuationAsync`, `/_sql/close`,
-  `/_plugins/_sql/close`): best-effort and silent — one request through the one door, own 5 s bound, never throws;
+  `/_plugins/_sql/close`): best-effort and silent — one request through the one door (plus `GET /` when the server is not known yet, on its own 5 s bound; a failed one sends no close), own 5 s bound, never throws;
   the default member does nothing (DynamoDB). Closed: the cursor `StreamRowsAsync` holds when it stops early; the
 cursors of a batch's earlier statements when `ExecuteAsync` ends by an exception (own clock; a batch that returns,
 error included, hands them to the caller); every
@@ -132,11 +150,13 @@ error included, hands them to the caller); every
   text. **The first page fixes each column** (a misfit there makes it text); a later misfit **fails that page
   naming the column**, its type and the kind of value, never the value (§1.9d) — nothing altered or dropped. `field_multi_value_leniency` is never sent (it would pick one
   value of an array silently); Elasticsearch SQL's own array refusal is shown as it is.
-- **Metadata:** one database named after the host, one schema `""`. `GET` `_cat/indices` (open only), `_alias`,
+- **Metadata:** one database named after the host, one schema `""`. `GET` `_cat/indices` (open only — the `status`
+  column is always asked for and a row not `open` is left out, which is the whole filter before 7.7), `_alias`,
   `_data_stream` (400/404/405 = none), then `/*/_mapping` (64 MB ceiling; a stream takes its newest backing
   index's mapping). Indices and streams are tables, an alias is a view (Show definition = comment lines naming
   its targets). Dot-named indices, hidden/system streams and hidden aliases are **never listed** (still queryable
-  by name). Columns = mapped fields flattened to dotted names (multi-fields included), no keys. Ids derived as
+  by name). Columns = mapped fields flattened to dotted names (multi-fields included), no keys; a mapping that
+  still arrives typed fails the read, never "no columns" (`SearchMappings.Fields`). Ids derived as
   MySQL's (`StableId`). Sizes from `store.size` / `docs.count`; a missing size gives no entry.
 - **Quoting (measured):** Elasticsearch quotes any name that is not a plain lower-case word, or is a keyword, **whole**
   (`"user.name"`, `"logs-2026.11.21"` — a bare dotted or dashed index is a parse error; never per segment).

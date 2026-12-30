@@ -62,6 +62,17 @@ public class ConnectionExportTests : IDisposable
             PrivateKeyPath = "~/.ssh/id_ed25519",
             HostKeyFingerprint = "SHA256:pinned",
         },
+        // Off its default like everything above — so both tunnels are set, which the dialog never builds and a
+        // connect refuses. This fixture is only written to a file and read back; nothing connects with it.
+        AwsTunnel = Bastion,
+    };
+
+    private static readonly AwsTunnel Bastion = new()
+    {
+        Profile = "work",
+        Region = "eu-west-1",
+        BastionName = "db-bastion",
+        BastionEnvironment = "prod",
     };
 
     private static ConnectionInfo Plain(string name, string? folder = null, string host = "h") => new()
@@ -145,6 +156,86 @@ public class ConnectionExportTests : IDisposable
         Assert.Equal("UTC", got.SessionTimeZone);
         Assert.Equal("bastion.example", got.SshTunnel!.Host);
         Assert.Equal("SHA256:pinned", got.SshTunnel.HostKeyFingerprint);
+    }
+
+    // ---- AWS Session Manager tunnel ------------------------------------------------------------------
+
+    [Fact]
+    public void The_clipboard_carries_an_aws_tunnel_with_all_four_values()
+    {
+        var source = Plain("tunnelled") with { AwsTunnel = Bastion };
+
+        Assert.True(ConnectionClipboard.TryRead(ConnectionClipboard.Write([source]), out var read));
+
+        var got = Assert.Single(read);
+        Assert.Equal("work", got.AwsTunnel!.Profile);
+        Assert.Equal("eu-west-1", got.AwsTunnel.Region);
+        Assert.Equal("db-bastion", got.AwsTunnel.BastionName);
+        Assert.Equal("prod", got.AwsTunnel.BastionEnvironment);
+        // The one route it names: no SSH tunnel appears beside it.
+        Assert.Null(got.SshTunnel);
+    }
+
+    [Fact]
+    public void The_clipboard_carries_an_aws_tunnel_with_only_the_two_required_values()
+    {
+        var minimal = new AwsTunnel { Profile = "work", BastionName = "db-bastion" };
+        var text = ConnectionClipboard.Write([Plain("tunnelled") with { AwsTunnel = minimal }]);
+
+        Assert.True(ConnectionClipboard.TryRead(text, out var read));
+
+        var got = Assert.Single(read).AwsTunnel!;
+        Assert.Equal(minimal, got);
+        // Missing, not empty: a blank region written back as "" would still mean "none", but the payload
+        // should not invent an entry the source did not have.
+        Assert.Null(got.Region);
+        Assert.Null(got.BastionEnvironment);
+        Assert.DoesNotContain("\"Region\"", text);
+        Assert.DoesNotContain("\"BastionEnvironment\"", text);
+    }
+
+    /// <summary>Whether Host is a tag is part of the route: a paste that dropped it would forward to the tag as
+    /// if it were a host. A payload written before the property existed reads as off.</summary>
+    [Fact]
+    public void The_clipboard_carries_whether_host_is_a_name_tag_and_an_older_payload_reads_as_off()
+    {
+        var lookedUp = Bastion with { HostIsNameTag = true };
+        var text = ConnectionClipboard.Write([Plain("tunnelled", host: "db-server") with { AwsTunnel = lookedUp }]);
+
+        Assert.True(ConnectionClipboard.TryRead(text, out var read));
+        Assert.Equal(lookedUp, Assert.Single(read).AwsTunnel);
+
+        Assert.Matches(@"""HostIsNameTag"":\s*true", text);
+        var older = System.Text.RegularExpressions.Regex.Replace(text, @",\s*""HostIsNameTag"":\s*true", "");
+        Assert.DoesNotContain("HostIsNameTag", older);
+        Assert.True(ConnectionClipboard.TryRead(older, out var readOlder));
+        Assert.Equal(Bastion, Assert.Single(readOlder).AwsTunnel);
+    }
+
+    [Fact]
+    public void A_connection_without_an_aws_tunnel_pastes_without_one_and_writes_no_entry_for_it()
+    {
+        var text = ConnectionClipboard.Write([Plain("direct")]);
+
+        Assert.True(ConnectionClipboard.TryRead(text, out var read));
+
+        Assert.Null(Assert.Single(read).AwsTunnel);
+        Assert.DoesNotContain("AwsTunnel", text);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_aws_tunnel_survives_export_and_import(bool allFour)
+    {
+        var tunnel = allFour ? Bastion : new AwsTunnel { Profile = "work", BastionName = "db-bastion" };
+        var source = Plain("tunnelled") with { AwsTunnel = tunnel };
+
+        var read = ConnectionExportFile.Read(ConnectionExportFile.Write(
+            ConnectionExportFile.Select(Manifest([source])), DateTimeOffset.UnixEpoch));
+
+        Assert.True(read.Ok, read.Refusal);
+        Assert.Equal(tunnel, Assert.Single(read.Connections).AwsTunnel);
     }
 
     [Fact]

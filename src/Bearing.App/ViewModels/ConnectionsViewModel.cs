@@ -238,27 +238,49 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     }
 
     /// <summary>
-    /// The SSH session under a pool ended and the pool was evicted (§1.12). A transaction held on it went with
-    /// the connection, so it is rolled back and reported like the other routes that retire a session (§1.10);
-    /// the next query opens a fresh tunnel.
+    /// The tunnel under a pool ended — an SSH session (§1.12) or an AWS Session Manager session — and the pool
+    /// was evicted. A transaction held on it went with the connection, so it is rolled back and reported like
+    /// the other routes that retire a session (§1.10); the next query opens a fresh tunnel.
     /// </summary>
-    private async Task OnTunnelLostAsync(SessionKey key)
+    internal async Task OnTunnelLostAsync(SessionKey key)
     {
         try
         {
-            var name = _ctx.Project?.Manifest.Connections.FirstOrDefault(c => c.Id == key.ConnectionId)?.Name ?? "a connection";
+            var saved = _ctx.Project?.Manifest.Connections.FirstOrDefault(c => c.Id == key.ConnectionId);
             var rolled = await _ctx.Transactions.RollbackWhereAsync(t => t.Key == key, CancellationToken.None);
-            _ctx.SetStatus(rolled switch
-            {
-                0 => $"The SSH tunnel for '{name}' dropped — the next query reconnects.",
-                1 => $"The SSH tunnel for '{name}' dropped; rolled back the uncommitted transaction held on it. The next query reconnects.",
-                _ => $"The SSH tunnel for '{name}' dropped; rolled back the {rolled} uncommitted transactions held on it. The next query reconnects.",
-            });
+            _ctx.SetStatus(TunnelLostText(saved, rolled));
         }
         catch
         {
             // §5.2: a report that fails must not take the app with it.
         }
+    }
+
+    /// <summary>
+    /// The status sentence for a lost tunnel, worded by the tunnel the <b>saved</b> connection names: the event
+    /// carries a session key, not a kind. An AWS Session Manager session "ended" — its idle timeout, the
+    /// service or the network; nobody checked which, so none is named (§1.1) and the connection is not shown as
+    /// failed. An SSH tunnel "dropped", as it always read. A connection that is no longer saved, or names no
+    /// tunnel any more, gets neither word: which kind it was is not known here.
+    /// </summary>
+    /// <param name="saved">The connection as the open project holds it now, or null when it is gone.</param>
+    /// <param name="rolled">How many uncommitted transactions held on the pool were rolled back.</param>
+    internal static string TunnelLostText(ConnectionInfo? saved, int rolled)
+    {
+        var name = saved?.Name ?? "a connection";
+        var lost = saved switch
+        {
+            { SshTunnel: not null } => $"The SSH tunnel for '{name}' dropped",
+            { AwsTunnel: not null } => $"The AWS session for '{name}' ended",
+            _ => $"The tunnel for '{name}' ended",
+        };
+
+        return rolled switch
+        {
+            0 => $"{lost} — the next query reconnects.",
+            1 => $"{lost}; rolled back the uncommitted transaction held on it. The next query reconnects.",
+            _ => $"{lost}; rolled back the {rolled} uncommitted transactions held on it. The next query reconnects.",
+        };
     }
 
     /// <summary>Re-derive everything the given connection can affect. Only the connection is tested: every
@@ -1667,7 +1689,7 @@ public sealed partial class ConnectionsViewModel : ObservableObject
     /// the pool question in here made changing a statement timeout collapse the schema tree, throw away the
     /// completion snapshot, and re-import as a duplicate. See <see cref="SamePool"/>.
     /// </remarks>
-    private static bool SameNetwork(ConnectionInfo a, ConnectionInfo b)
+    internal static bool SameNetwork(ConnectionInfo a, ConnectionInfo b)
         => a.ProviderId == b.ProviderId && a.Host == b.Host && a.Port == b.Port
            && a.Database == b.Database && a.User == b.User
            // Who logs in, like User: switching to the az account is a different role, so a different tree.
@@ -1675,6 +1697,8 @@ public sealed partial class ConnectionsViewModel : ObservableObject
            && TlsPolicy.Resolve(a) == TlsPolicy.Resolve(b)
            // Another SSH route is another way to the server; pinning its host key is not.
            && SshTunnel.SameRoute(a.SshTunnel, b.SshTunnel)
+           // Likewise another AWS profile, region or bastion (trimmed, a blank optional value equal to none).
+           && AwsTunnel.SameRoute(a.AwsTunnel, b.AwsTunnel)
            // Which service is reached, like Host, for the options the engine says carry it
            // (ProviderTraits.NetworkOptions — DynamoDB's endpoint, which replaces the region's). Without it an
            // endpoint-only edit kept the old endpoint's schema and its live pool, so Load more / Fetch all went on

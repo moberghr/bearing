@@ -14,8 +14,9 @@ namespace Bearing.Data.Search;
 /// <param name="LanguageName">"SQL", "ES|QL" or "PPL" — what leads a server error from this endpoint.</param>
 /// <param name="Pages">Whether the endpoint answers with a cursor and takes one back (the two SQL endpoints).
 /// ES|QL and PPL have no paging: an answer is every row the server sent.</param>
+/// <param name="Close">Where a cursor this endpoint issued is closed; null on an endpoint that does not page.</param>
 internal sealed record SearchEndpoint(
-    SearchEngine Engine, SearchLanguage Language, string Path, string LanguageName, bool Pages);
+    SearchEngine Engine, SearchLanguage Language, string Path, string LanguageName, bool Pages, string? Close = null);
 
 /// <summary>One column as a first page declares it: its name and the server's own type name.</summary>
 internal sealed record SearchColumn(string Name, string TypeName);
@@ -39,7 +40,8 @@ internal sealed record SearchPage(
 /// <list type="table">
 ///   <listheader><term>Endpoint</term><description>First page / continuation / close</description></listheader>
 ///   <item><term>Elasticsearch SQL <c>/_sql?format=json</c></term><description><c>{"query", "fetch_size",
-///     "page_timeout"}</c> / <c>{"cursor"}</c> / <c>{"cursor"}</c> to <c>/_sql/close</c>; answer <c>columns</c>,
+///     "page_timeout"}</c> / <c>{"cursor"}</c> / <c>{"cursor"}</c> to <c>/_sql/close</c> (on 6.x all under
+///     <c>/_xpack/sql</c>, see <see cref="EndpointFor(SearchEngine, SearchLanguage, SearchServer)"/>); answer <c>columns</c>,
 ///     <c>rows</c>, <c>cursor</c>.</description></item>
 ///   <item><term>ES|QL <c>/_query?format=json</c></term><description><c>{"query"}</c> / none / none; answer
 ///     <c>columns</c>, <c>values</c>, <c>is_partial</c>.</description></item>
@@ -85,13 +87,18 @@ internal static partial class SearchProtocol
         "Elasticsearch marked this answer as partial (is_partial), so rows may be missing.";
 
     private static readonly SearchEndpoint ElasticsearchSql =
-        new(SearchEngine.Elasticsearch, SearchLanguage.Sql, "/_sql?format=json", "SQL", Pages: true);
+        new(SearchEngine.Elasticsearch, SearchLanguage.Sql, "/_sql?format=json", "SQL", Pages: true, Close: "/_sql/close");
+
+    /// <summary>Elasticsearch SQL on 6.x, where it is X-Pack's and lives under <c>/_xpack</c>: the same bodies and
+    /// answers, cursor and close included (measured on 6.8.23); <c>POST /_sql</c> there is a 405.</summary>
+    private static readonly SearchEndpoint XpackSql =
+        new(SearchEngine.Elasticsearch, SearchLanguage.Sql, "/_xpack/sql?format=json", "SQL", Pages: true, Close: "/_xpack/sql/close");
 
     private static readonly SearchEndpoint EsQl =
         new(SearchEngine.Elasticsearch, SearchLanguage.Piped, "/_query?format=json", "ES|QL", Pages: false);
 
     private static readonly SearchEndpoint OpenSearchSql =
-        new(SearchEngine.OpenSearch, SearchLanguage.Sql, "/_plugins/_sql?format=jdbc", "SQL", Pages: true);
+        new(SearchEngine.OpenSearch, SearchLanguage.Sql, "/_plugins/_sql?format=jdbc", "SQL", Pages: true, Close: "/_plugins/_sql/close");
 
     private static readonly SearchEndpoint Ppl =
         new(SearchEngine.OpenSearch, SearchLanguage.Piped, "/_plugins/_ppl?format=jdbc", "PPL", Pages: false);
@@ -105,14 +112,21 @@ internal static partial class SearchProtocol
         RegexOptions.CultureInvariant)]
     private static partial Regex WarningValue();
 
-    /// <summary>The endpoint statements of <paramref name="language"/> go to on <paramref name="engine"/>.</summary>
-    public static SearchEndpoint EndpointFor(SearchEngine engine, SearchLanguage language) => (engine, language) switch
-    {
-        (SearchEngine.Elasticsearch, SearchLanguage.Sql) => ElasticsearchSql,
-        (SearchEngine.Elasticsearch, _) => EsQl,
-        (_, SearchLanguage.Sql) => OpenSearchSql,
-        _ => Ppl,
-    };
+    /// <summary>The endpoint statements of <paramref name="language"/> go to on <paramref name="engine"/>, for a server
+    /// whose version is not known (<see cref="SearchServer.Unknown"/>).</summary>
+    public static SearchEndpoint EndpointFor(SearchEngine engine, SearchLanguage language)
+        => EndpointFor(engine, language, SearchServer.Unknown);
+
+    /// <summary>The endpoint statements of <paramref name="language"/> go to on <paramref name="engine"/>, given what
+    /// the server reported: Elasticsearch SQL is <c>/_xpack/sql</c> on 6.x (<see cref="SearchServer.ServesSqlUnderXpack"/>).</summary>
+    public static SearchEndpoint EndpointFor(SearchEngine engine, SearchLanguage language, SearchServer server)
+        => (engine, language) switch
+        {
+            (SearchEngine.Elasticsearch, SearchLanguage.Sql) => server.ServesSqlUnderXpack(engine) ? XpackSql : ElasticsearchSql,
+            (SearchEngine.Elasticsearch, _) => EsQl,
+            (_, SearchLanguage.Sql) => OpenSearchSql,
+            _ => Ppl,
+        };
 
     /// <summary>The page size to ask for: <paramref name="maxRows"/> clamped to 1..<see cref="MaxFetchSize"/>,
     /// or <see cref="DefaultFetchSize"/> when the caller has no cap.</summary>
@@ -185,21 +199,19 @@ internal static partial class SearchProtocol
     }
 
     /// <summary>
-    /// Where a cursor <paramref name="endpoint"/> issued is closed — <c>/_sql/close</c> on Elasticsearch,
-    /// <c>/_plugins/_sql/close</c> on OpenSearch — with <see cref="ContinuationBody"/> as the body (both servers
-    /// answer HTTP 200 to a live cursor, measured by <c>Measured_2_closed_and_unknown_cursor_errors</c>). Only the
-    /// SQL endpoints hand out a cursor: asking for a piped one's is a programming error and throws
-    /// <see cref="InvalidOperationException"/>.
+    /// Where a cursor <paramref name="endpoint"/> issued is closed — <c>/_sql/close</c> on Elasticsearch
+    /// (<c>/_xpack/sql/close</c> on 6.x), <c>/_plugins/_sql/close</c> on OpenSearch — with
+    /// <see cref="ContinuationBody"/> as the body (every one answers HTTP 200 to a live cursor, measured by
+    /// <c>Measured_2_closed_and_unknown_cursor_errors</c> and on 6.8.23). Only the SQL endpoints hand out a cursor:
+    /// asking for a piped one's is a programming error and throws <see cref="InvalidOperationException"/>.
     /// </summary>
     public static string ClosePath(SearchEndpoint endpoint)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
-        if (!endpoint.Pages)
-        {
-            throw new InvalidOperationException($"{endpoint.LanguageName} has no cursor to close.");
-        }
 
-        return endpoint.Engine == SearchEngine.Elasticsearch ? "/_sql/close" : "/_plugins/_sql/close";
+        return endpoint is { Pages: true, Close: { } close }
+            ? close
+            : throw new InvalidOperationException($"{endpoint.LanguageName} has no cursor to close.");
     }
 
     // ---- Responses -----------------------------------------------------------------------------------
