@@ -68,12 +68,18 @@ public sealed class ConnectionSession : IAsyncDisposable
     /// releases; disposed then. New requests build a fresh session rather than reuse a retired one.</summary>
     internal bool Retired;
 
-    /// <summary>The SSH tunnel the factory dials through, or null for a direct connection. Disposed after
-    /// the factory, so the pool's sockets close before the forward under them does.</summary>
+    /// <summary>The tunnel the factory dials through — an SSH forward or an AWS Session Manager session
+    /// (<see cref="ITunnelHandle"/>) — or null for a direct connection. Disposed after the factory, so the
+    /// pool's sockets close before the forward under them does.</summary>
     public IAsyncDisposable? Tunnel { get; init; }
 
-    /// <summary>The SSH session under this pool has ended, so its loopback port leads nowhere.</summary>
-    internal bool TunnelLost => Tunnel is SshTunnelHandle { IsAlive: false };
+    /// <summary>The tunnel under this pool has ended, so its loopback port leads nowhere.</summary>
+    internal bool TunnelLost => Tunnel is ITunnelHandle { IsAlive: false };
+
+    /// <summary>Whether losing the tunnel marks the connection failed: yes unless the handle says otherwise
+    /// (<see cref="ITunnelHandle.LossIsFailure"/> — an AWS Session Manager session, which the service ends by
+    /// design). A session with no handle to ask keeps the answer it had before the question existed.</summary>
+    internal bool TunnelLossIsFailure => Tunnel is not ITunnelHandle { LossIsFailure: false };
 
     public async ValueTask DisposeAsync()
     {

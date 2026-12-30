@@ -126,6 +126,12 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
         => TimeSpan.FromMilliseconds(Math.Clamp(_idleTimeout.TotalMilliseconds / 4, 15_000, 60_000));
 
     public Task<ConnectionSession> GetOrConnectAsync(ConnectionInfo info, CancellationToken ct)
+        => GetOrConnectAsync(info, userAsked: false, ct);
+
+    /// <param name="userAsked">The user asked for this connect (<see cref="ConnectForUserAsync"/>), which an AWS
+    /// Session Manager tunnel reads to decide whether the browser may open for a login inside the cooldown. A
+    /// caller that joins a connect already in flight gets that connect, whoever started it.</param>
+    private Task<ConnectionSession> GetOrConnectAsync(ConnectionInfo info, bool userAsked, CancellationToken ct)
     {
         lock (_gate)
         {
@@ -143,9 +149,9 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
                 // Same connection+database, but the record was edited (host/port/user/options) while its
                 // connect was still running — wait for that one to settle, then connect with the new
                 // settings (BuildAsync will retire the stale session).
-                return WaitThenConnectAsync(pending.Task, info, ct);
+                return WaitThenConnectAsync(pending.Task, info, userAsked, ct);
             }
-            var task = BuildAsync(info, ct);
+            var task = BuildAsync(info, userAsked, ct);
             _inflight[key] = (info, task);
             return task;
         }
@@ -153,7 +159,7 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
 
     /// <inheritdoc />
     public Task<ConnectionSession> ConnectForUserAsync(ConnectionInfo info, CancellationToken ct)
-        => AuthRetry.OnceAsync(_credentials(), _providers, info, () => GetOrConnectAsync(info, ct), null, ct);
+        => AuthRetry.OnceAsync(_credentials(), _providers, info, () => GetOrConnectAsync(info, userAsked: true, ct), null, ct);
 
     public async Task<SessionLease> AcquireAsync(ConnectionInfo info, CancellationToken ct)
     {
@@ -197,10 +203,10 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
     }
 
     private async Task<ConnectionSession> WaitThenConnectAsync(
-        Task<ConnectionSession> prior, ConnectionInfo info, CancellationToken ct)
+        Task<ConnectionSession> prior, ConnectionInfo info, bool userAsked, CancellationToken ct)
     {
         try { await prior.ConfigureAwait(false); } catch { /* prior's failure is its caller's concern */ }
-        return await GetOrConnectAsync(info, ct).ConfigureAwait(false);
+        return await GetOrConnectAsync(info, userAsked, ct).ConfigureAwait(false);
     }
 
     public ConnectionSession? TryGet(SessionKey key)
@@ -284,8 +290,9 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
     public Task<bool> TestAsync(ConnectionInfo info, string? password, string? sshSecret, CancellationToken ct)
         => ConnectionFactoryBuilder.TestAsync(_providers, _credentials(), info, password, sshSecret, ct);
 
-    /// <summary>The SSH tunnel under <paramref name="session"/> ended: evict it — only if it is still the one
-    /// live under <paramref name="key"/>, never a replacement built meanwhile. Runs on an SSH.NET thread.</summary>
+    /// <summary>The tunnel under <paramref name="session"/> ended: evict it — only if it is still the one
+    /// live under <paramref name="key"/>, never a replacement built meanwhile. Runs on the thread that noticed
+    /// (an SSH.NET thread, or the one that saw the AWS session's process exit).</summary>
     internal async Task EvictLostTunnelAsync(SessionKey key, ConnectionSession session)
     {
         try
@@ -294,9 +301,14 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             // is any transaction opened on it (TunnelLost rolls back every transaction under the key).
             if (await EvictAsync(key, only: session))
             {
-                // A dropped tunnel is a failure the user did not ask for: mark it, so the tab says so.
-                bool marked;
-                lock (_gate) marked = !_links.Contains(key.ConnectionId) && _failed.Add(key.ConnectionId);
+                // A dropped SSH tunnel is a failure the user did not ask for: mark it, so the tab says so. An
+                // AWS Session Manager session the service ended is not one — the connection reads Disconnected
+                // and the next query opens a new session (the handle says which, ITunnelHandle.LossIsFailure).
+                var marked = false;
+                if (session.TunnelLossIsFailure)
+                {
+                    lock (_gate) marked = !_links.Contains(key.ConnectionId) && _failed.Add(key.ConnectionId);
+                }
                 if (marked) RaiseLinkChanged(key.ConnectionId);
                 TunnelLost?.Invoke(key);
             }
@@ -474,7 +486,7 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
         }
     }
 
-    private async Task<ConnectionSession> BuildAsync(ConnectionInfo info, CancellationToken ct)
+    private async Task<ConnectionSession> BuildAsync(ConnectionInfo info, bool userAsked, CancellationToken ct)
     {
         // Yield so GetOrConnectAsync registers this task in _inflight before the body can finish
         // (a synchronously-completing provider would otherwise run the finally before registration).
@@ -504,7 +516,7 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
             if (stale is not null && disposeStale) await SafeDisposeAsync(stale);
 
             var (provider, factory, credential, tunnel) =
-                await ConnectionFactoryBuilder.BuildAsync(_providers, _credentials(), info, forceRefresh: false, ct);
+                await ConnectionFactoryBuilder.BuildAsync(_providers, _credentials(), info, forceRefresh: false, ct, userAsked);
 
             bool ok;
             try { ok = await factory.TestConnectionAsync(ct); }
@@ -641,6 +653,8 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
            && SessionTimeZonePolicy.ZoneFor(a) == SessionTimeZonePolicy.ZoneFor(b)
            // A different SSH route reaches the server another way; the pinned host key alone does not.
            && SshTunnel.SameRoute(a.SshTunnel, b.SshTunnel)
+           // Another profile, region or bastion is another way to the server too.
+           && AwsTunnel.SameRoute(a.AwsTunnel, b.AwsTunnel)
            && SameOptions(a.Options, b.Options);
 
     private static bool SameOptions(IReadOnlyDictionary<string, string> a, IReadOnlyDictionary<string, string> b)
@@ -661,7 +675,7 @@ public sealed class ConnectionSessionManager : IConnectionSessionManager
         try { await factory.DisposeAsync(); } catch { /* best-effort */ }
     }
 
-    private static async Task SafeDisposeTunnelAsync(SshTunnelHandle? tunnel)
+    private static async Task SafeDisposeTunnelAsync(ITunnelHandle? tunnel)
     {
         if (tunnel is null)
         {

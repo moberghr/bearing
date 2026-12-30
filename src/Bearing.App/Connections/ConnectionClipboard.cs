@@ -88,6 +88,10 @@ public static class ConnectionClipboard
         // The route and its pinned host key (a pin is a restriction — dropping it would let the paste trust
         // whatever key it meets first). Never a secret: the SSH password lives under the source's id.
         public SshTunnel? SshTunnel { get; init; }
+        // The other route, carried for the reason the SSH one is: a paste that dropped it would arrive as a
+        // direct connection to a host only the bastion can reach. A profile name, a region and two tag values —
+        // nothing in it is a secret, and no secret is kept anywhere for it (the aws process resolves the profile).
+        public AwsTunnel? AwsTunnel { get; init; }
     }
 
     private sealed record Payload(string Kind, int Version, List<Entry> Connections);
@@ -145,6 +149,7 @@ public static class ConnectionClipboard
         UserFromEntraLogin = c.UserFromEntraLogin,
         Options = c.Options.ToDictionary(kv => kv.Key, kv => kv.Value),
         SshTunnel = c.SshTunnel,
+        AwsTunnel = c.AwsTunnel,
     };
 
     private static ConnectionInfo FromEntry(Entry e) => new()
@@ -170,5 +175,6 @@ public static class ConnectionClipboard
         UserFromEntraLogin = e.UserFromEntraLogin,
         Options = e.Options,
         SshTunnel = e.SshTunnel,
+        AwsTunnel = e.AwsTunnel,
     };
 }

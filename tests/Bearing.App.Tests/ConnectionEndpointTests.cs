@@ -42,6 +42,36 @@ public class ConnectionEndpointTests
     }
 
     [Fact]
+    public void An_aws_tunnel_keeps_the_target_and_names_the_bastion_by_its_tag()
+    {
+        var info = Conn(host: "10.0.0.5", port: 1433) with
+        {
+            AwsTunnel = new AwsTunnel { Profile = "prod", BastionName = " db-bastion ", BastionEnvironment = "prod" },
+        };
+        Assert.Equal("10.0.0.5:1433 via aws db-bastion", ConnectionEndpoint.HostPort(info));
+        Assert.Equal("10.0.0.5:1433/app via aws db-bastion", ConnectionEndpoint.Address(info));
+        Assert.Equal("karlo@10.0.0.5:1433/app via aws db-bastion", ConnectionEndpoint.Full(info));
+    }
+
+    [Fact]
+    public void An_aws_tunnel_to_the_bastions_own_loopback_names_the_bastion_not_this_machine()
+    {
+        var info = Conn(host: "localhost", port: 5432) with
+        {
+            AwsTunnel = new AwsTunnel { Profile = "prod", BastionName = "db-bastion" },
+        };
+        Assert.Equal("db-bastion:5432 via aws", ConnectionEndpoint.HostPort(info));
+        Assert.Equal("db-bastion:5432/app via aws", ConnectionEndpoint.Address(info));
+    }
+
+    [Fact]
+    public void An_aws_tunnel_with_no_bastion_name_yet_adds_nothing()
+    {
+        var info = Conn(host: "10.0.0.5", port: 1433) with { AwsTunnel = new AwsTunnel { Profile = "prod", BastionName = " " } };
+        Assert.Equal("10.0.0.5:1433", ConnectionEndpoint.HostPort(info));
+    }
+
+    [Fact]
     public void HostPort_always_shows_the_port_even_when_it_is_the_default()
         => Assert.Equal("localhost:5432", ConnectionEndpoint.HostPort(Conn()));
 

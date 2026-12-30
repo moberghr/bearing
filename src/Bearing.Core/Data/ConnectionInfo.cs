@@ -187,6 +187,15 @@ public sealed record ConnectionInfo
     /// </summary>
     public SshTunnel? SshTunnel { get; init; }
 
+    /// <summary>
+    /// Connect through an AWS bastion with Session Manager, or null (the default) for none.
+    /// <see cref="Host"/> and <see cref="Port"/> are then the database server as the bastion sees it. Part of
+    /// what defines a pool (<c>SameConnection</c>) and a network target (<c>SameNetwork</c>) — see
+    /// <see cref="AwsTunnel.SameRoute"/>. Never set together with <see cref="SshTunnel"/>: a connection naming
+    /// both is refused at connect, not routed through one of them.
+    /// </summary>
+    public AwsTunnel? AwsTunnel { get; init; }
+
     /// <summary>Provider-specific extra options (e.g. search_path). <c>sslmode</c> used to live here and is
     /// still read from here for older projects — see <see cref="Tls"/>.</summary>
     public IReadOnlyDictionary<string, string> Options { get; init; }

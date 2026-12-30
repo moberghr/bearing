@@ -1,0 +1,171 @@
+{
+  "slug": "aws-tunnel-host-lookup",
+  "date": "2026-12-21",
+  "scope": "new-feature",
+  "change_manifest": [
+    { "path": "src/Bearing.Core/Data/AwsTunnel.cs", "action": "modify", "purpose": "HostIsNameTag, compared in SameRoute", "mechanical": false },
+    { "path": "src/Bearing.Core/Data/IDbProvider.cs", "action": "modify", "purpose": "TunnelUsesHostName default member", "mechanical": false },
+    { "path": "src/Bearing.Data/Search/SearchProvider.cs", "action": "modify", "purpose": "answers TunnelUsesHostName true", "mechanical": false },
+    { "path": "src/Bearing.Sessions/AwsCli.cs", "action": "modify", "purpose": "ServerLookup, IAwsCli.FindServerAsync, pure arguments and output reader", "mechanical": false },
+    { "path": "src/Bearing.Sessions/AwsTunnels.cs", "action": "modify", "purpose": "route flag, lookup per attempt, new steps and sentences", "mechanical": false },
+    { "path": "src/Bearing.Sessions/ConnectionFactoryBuilder.cs", "action": "modify", "purpose": "three refusals; named-instance rule skipped with the lookup on", "mechanical": false },
+    { "path": "src/Bearing.App/Connections/AwsTunnelForm.cs", "action": "modify", "purpose": "Build flag, Problem cases, Note", "mechanical": false },
+    { "path": "src/Bearing.App/Controls/AwsTunnelFields.axaml", "action": "modify", "purpose": "the checkbox", "mechanical": false },
+    { "path": "src/Bearing.App/Controls/AwsTunnelFields.axaml.cs", "action": "modify", "purpose": "flag in Tunnel and Load, HostLookupOffered", "mechanical": false },
+    { "path": "src/Bearing.App/Connections/ConnectionFieldModel.cs", "action": "modify", "purpose": "TunnelUsesHostName pass-through", "mechanical": false },
+    { "path": "src/Bearing.App/Views/ConnectionDialog.axaml.cs", "action": "modify", "purpose": "sets HostLookupOffered in UpdateEngineRows", "mechanical": false },
+    { "path": ".claude/rules/security.md", "action": "modify", "purpose": "§1.13: the server lookup", "mechanical": true },
+    { "path": "docs/CLI.md", "action": "modify", "purpose": "one sentence on the lookup", "mechanical": true },
+    { "path": "tests/Bearing.App.Tests/AwsCliTests.cs", "action": "modify", "purpose": "SC2", "mechanical": false },
+    { "path": "tests/Bearing.App.Tests/AwsTunnelTests.cs", "action": "modify", "purpose": "SC3 to SC7; FakeAwsCli.FindServerAsync", "mechanical": false },
+    { "path": "tests/Bearing.App.Tests/AwsTunnelSessionTests.cs", "action": "modify", "purpose": "SC8", "mechanical": false },
+    { "path": "tests/Bearing.App.Tests/AwsTunnelAppTests.cs", "action": "modify", "purpose": "SC8", "mechanical": false },
+    { "path": "tests/Bearing.App.Tests/AwsTunnelFormTests.cs", "action": "modify", "purpose": "SC9", "mechanical": false },
+    { "path": "tests/Bearing.App.Tests/Ui/ConnectionEditorTests.cs", "action": "modify", "purpose": "SC9", "mechanical": false },
+    { "path": "tests/Bearing.App.Tests/ConnectionExportTests.cs", "action": "modify", "purpose": "SC1 clipboard", "mechanical": false },
+    { "path": "tests/Bearing.App.Tests/LiveAwsTunnelTests.cs", "action": "modify", "purpose": "SC10 live, skippable", "mechanical": false },
+    { "path": "tests/Bearing.Persistence.Tests/WorkspacePersistenceTests.cs", "action": "modify", "purpose": "SC1 project.json", "mechanical": false },
+    { "path": "tests/Bearing.Data.Tests/SearchProviderTests.cs", "action": "modify", "purpose": "SC7 provider flag", "mechanical": false }
+  ],
+  "public_contracts": [
+    { "kind": "method", "signature": "Bearing.Core.Data.AwsTunnel.HostIsNameTag (serialized in project.json and the clipboard payload)", "change": "new", "surface": "external" },
+    { "kind": "method", "signature": "Bearing.Core.Data.IDbProvider.TunnelUsesHostName", "change": "new", "surface": "internal-tooling" }
+  ],
+  "success_criteria": [
+    { "id": "SC1", "description": "HostIsNameTag round-trips through project.json and the clipboard; a project or clipboard entry without it loads false", "verification": "dotnet test --filter WorkspacePersistenceTests; dotnet test --filter ConnectionExportTests", "evidence_channel": "test-run", "observable": "the named test classes pass with 0 failed" },
+    { "id": "SC2", "description": "The server lookup's argument list is exactly the specified one (region only when set); its output is read as found, none, several with count, or no address, CRLF and stray text included", "verification": "dotnet test --filter AwsCliTests", "evidence_channel": "test-run", "observable": "AwsCliTests passes with 0 failed" },
+    { "id": "SC3", "description": "A connect with the lookup on calls bastion lookup, server lookup, then start-session with the looked-up address; with it off no server lookup is made and the session gets Host as written", "verification": "dotnet test --filter AwsTunnelTests", "evidence_channel": "test-run", "observable": "the fake CLI records the calls in that order and AwsTunnelTests passes with 0 failed" },
+    { "id": "SC4", "description": "Leases sharing one session make one server lookup; a new session after the last lease ended makes another; the retry after a failed first attempt makes another", "verification": "dotnet test --filter AwsTunnelTests", "evidence_channel": "test-run", "observable": "the fake CLI's server-lookup count is 1, 2 and 2 in the three cases" },
+    { "id": "SC5", "description": "None, several and no-address each fail with their own sentence and record zero identity checks, logins and cooldown stamps", "verification": "dotnet test --filter AwsTunnelTests", "evidence_channel": "test-run", "observable": "the three sentences match exactly and the fake CLI records no identity or login call" },
+    { "id": "SC6", "description": "A failed server lookup call leads to one identity check, one login for an SSO profile and one retry that connects; a stored-key profile gets no login", "verification": "dotnet test --filter AwsTunnelTests", "evidence_channel": "test-run", "observable": "the fake CLI records one login for the SSO profile and zero for the stored-key profile" },
+    { "id": "SC7", "description": "Refused before any CLI call: the lookup on an engine that uses the host name through a tunnel, a blank Host, a Host with a comma; a Host with a backslash is not refused as a named instance while the lookup is on", "verification": "dotnet test --filter AwsTunnelTests; dotnet test --filter SearchProviderTests", "evidence_channel": "test-run", "observable": "each refusal's sentence matches and the fake CLI records zero calls" },
+    { "id": "SC8", "description": "Changing HostIsNameTag fails SameRoute, SameConnection and SameNetwork", "verification": "dotnet test --filter AwsTunnelSessionTests; dotnet test --filter AwsTunnelAppTests", "evidence_channel": "test-run", "observable": "the named test classes pass with 0 failed" },
+    { "id": "SC9", "description": "The Tunnel tab's checkbox builds and loads the flag; it is hidden and saved false for Elasticsearch; a blank Host and a comma are shown problems and Save is refused", "verification": "dotnet test --filter AwsTunnelFormTests; dotnet test --filter ConnectionEditorTests", "evidence_channel": "test-run", "observable": "the named test classes pass with 0 failed" },
+    { "id": "SC10", "description": "Against the real CLI and a real bastion: a connection whose Host is a Name tag opens a session that reaches the server; an unknown tag fails with the none sentence", "verification": "dotnet test --filter LiveAwsTunnelTests with BEARING_TEST_AWS_TUNNEL_* and _TARGET_NAME set", "evidence_channel": "test-run", "observable": "LiveAwsTunnelTests passed with 0 skipped; a skipped run is reported as not verified" },
+    { "id": "SC11", "description": "Build clean, full suite with no new failure against the baseline, no package added, format verify clean", "verification": "dotnet build --nologo -v q; dotnet test --nologo -v q --no-build; git diff Directory.Packages.props; dotnet format whitespace --verify-no-changes; dotnet format style --verify-no-changes", "evidence_channel": "build-output", "observable": "build exit 0, no test failure that is not in the baseline, empty diff of Directory.Packages.props, both format checks exit 0" }
+  ],
+  "test_manifest": [
+    { "path": "tests/Bearing.App.Tests/AwsCliTests.cs", "covers": ["SC2"] },
+    { "path": "tests/Bearing.App.Tests/AwsTunnelTests.cs", "covers": ["SC3", "SC4", "SC5", "SC6", "SC7"] },
+    { "path": "tests/Bearing.App.Tests/AwsTunnelSessionTests.cs", "covers": ["SC8"] },
+    { "path": "tests/Bearing.App.Tests/AwsTunnelAppTests.cs", "covers": ["SC8"] },
+    { "path": "tests/Bearing.App.Tests/AwsTunnelFormTests.cs", "covers": ["SC9"] },
+    { "path": "tests/Bearing.App.Tests/Ui/ConnectionEditorTests.cs", "covers": ["SC9"] },
+    { "path": "tests/Bearing.App.Tests/ConnectionExportTests.cs", "covers": ["SC1"] },
+    { "path": "tests/Bearing.Persistence.Tests/WorkspacePersistenceTests.cs", "covers": ["SC1"] },
+    { "path": "tests/Bearing.Data.Tests/SearchProviderTests.cs", "covers": ["SC7"] },
+    { "path": "tests/Bearing.App.Tests/LiveAwsTunnelTests.cs", "covers": ["SC10"] }
+  ],
+  "out_of_scope": [
+    "RDS and Aurora endpoints, ECS or EKS targets",
+    "an Environment or any other tag filter for the server lookup",
+    "caching the looked-up address, or refreshing it while a session is live",
+    "the SSH tunnel",
+    "the bastion Name tag's own comma (pre-existing) — follow-up",
+    "escaping EC2 filter wildcards",
+    "ConnectionEndpoint's display text",
+    "IPv6-only instances",
+    "the lookup for Elasticsearch and OpenSearch"
+  ],
+  "security_impact": "new-auth-path",
+  "baseline_area": "connection-tunnels",
+  "delta": {
+    "adds": [
+      "AWS tunnel: Host looked up as an EC2 Name tag at every session start (AwsTunnel.HostIsNameTag)",
+      "IDbProvider.TunnelUsesHostName"
+    ],
+    "modifies": [
+      "AwsTunnel.SameRoute compares HostIsNameTag"
+    ],
+    "removes": []
+  },
+  "assumptions": [
+    "[VERIFIED:docs/plans/2026-12-21-aws-tunnel-host-lookup-probe.md] The lookup prints one line per instance, instance id TAB private IP, CRLF on Windows; no match prints nothing and exits 0; a comma in the filter value asks for two tag values",
+    "[ASSUMED] A running instance with no private IPv4 address prints something other than an IPv4 address in the second column; not measured; any non-IPv4 second token is NoAddress",
+    "[ASSUMED] The server lookup's failure shapes (expired login, no permission, no region) are the bastion lookup's: the same command with another filter and query; not measured separately",
+    "[ASSUMED] * and ? in the tag are EC2 filter wildcards (AWS documentation; not measured); passed as written, several matches refused",
+    "[VERIFIED:src/Bearing.Sessions/AwsTunnels.cs] A failed first attempt leads to the identity check unless it is settled; the new settled steps are added to IsSettled",
+    "[VERIFIED:src/Bearing.Data/Search/SearchProvider.cs] SearchProvider is the only provider overriding the tunnel factory overload"
+  ],
+  "risks": [
+    "A replaced instance during a live session: the session keeps forwarding to the old address; Reconnect looks up again; said in §1.13, not solved",
+    "One more CLI call per session start: the connect takes that call longer",
+    "A hand-typed wildcard matching one running instance connects to it; several are refused",
+    "Rollback: a Bearing without this change forwards to the tag as a host; the bastion cannot resolve it and the start fails with the plugin's cause; release-note words only",
+    "The Host label still says Host while the box holds a tag; whether that reads clearly is the user's eyeball QA",
+    "Not verified live beyond SC10's profile: an SSO profile, macOS and Linux",
+    "trap: a separate server Name tag box with Host left blank — touches every place Host is shown or keyed (D1)",
+    "trap: resolving to the private DNS name — needs DNS on the bastion (D2)",
+    "trap: caching the address per process like the bastion id — a stale address is not caught at start (D3)",
+    "trap: one combined describe-instances for bastion and server — one is cached, the other not, and the Environment filter applies to one only",
+    "trap: comparing provider ids to hide the option — the provider flag says it"
+  ],
+  "plan": {
+    "batches": [
+      {
+        "id": "B1",
+        "files": [
+          "src/Bearing.Core/Data/AwsTunnel.cs",
+          "src/Bearing.Core/Data/IDbProvider.cs",
+          "src/Bearing.Data/Search/SearchProvider.cs",
+          "tests/Bearing.Persistence.Tests/WorkspacePersistenceTests.cs",
+          "tests/Bearing.Data.Tests/SearchProviderTests.cs",
+          "tests/Bearing.App.Tests/AwsTunnelSessionTests.cs",
+          "tests/Bearing.App.Tests/AwsTunnelAppTests.cs"
+        ],
+        "acceptance": "SC1 (project.json half), SC7 (the provider flag), SC8; build green; every existing test in the touched classes green",
+        "verification": "dotnet build --nologo -v q; dotnet test --nologo -v q --no-build --filter <class> for WorkspacePersistenceTests, SearchProviderTests, AwsTunnelSessionTests, AwsTunnelAppTests (per tech-stack-dotnet Build & Test Commands)",
+        "boundary": "no behaviour changes for any existing connection: the flag defaults to false and nothing reads it yet; Core gains no package or project reference",
+        "depends": [],
+        "depends_rationale": "independent: first batch, adds the field and the provider flag every later batch reads",
+        "governing_constraints": ["§0.1", "§2.1", "§1.1", "§1.9d"]
+      },
+      {
+        "id": "B2",
+        "files": [
+          "src/Bearing.Sessions/AwsCli.cs",
+          "src/Bearing.Sessions/AwsTunnels.cs",
+          "src/Bearing.Sessions/ConnectionFactoryBuilder.cs",
+          "tests/Bearing.App.Tests/AwsCliTests.cs",
+          "tests/Bearing.App.Tests/AwsTunnelTests.cs"
+        ],
+        "acceptance": "SC2 to SC7; every existing test in AwsCliTests and AwsTunnelTests green unchanged",
+        "verification": "dotnet build --nologo -v q; dotnet test --nologo -v q --no-build --filter <class> for AwsCliTests and AwsTunnelTests (per tech-stack-dotnet Build & Test Commands)",
+        "boundary": "with the flag off the CLI calls, their order and every sentence stay exactly as they are; whether a login runs is still decided only in AwsTunnels; no AWS secret is read and the looked-up address is kept for one session start only",
+        "depends": ["B1"],
+        "governing_constraints": ["§1.1", "§1.9c", "§1.13", "§2.6", "§4.1"]
+      },
+      {
+        "id": "B3",
+        "files": [
+          "src/Bearing.App/Connections/AwsTunnelForm.cs",
+          "src/Bearing.App/Controls/AwsTunnelFields.axaml",
+          "src/Bearing.App/Controls/AwsTunnelFields.axaml.cs",
+          "src/Bearing.App/Connections/ConnectionFieldModel.cs",
+          "src/Bearing.App/Views/ConnectionDialog.axaml.cs",
+          "tests/Bearing.App.Tests/AwsTunnelFormTests.cs",
+          "tests/Bearing.App.Tests/Ui/ConnectionEditorTests.cs",
+          "tests/Bearing.App.Tests/ConnectionExportTests.cs"
+        ],
+        "acceptance": "SC1 (clipboard half), SC9; every existing dialog test green",
+        "verification": "dotnet build --nologo -v q; dotnet test --nologo -v q --no-build --filter <class> for AwsTunnelFormTests, ConnectionEditorTests and ConnectionExportTests (per tech-stack-dotnet Build & Test Commands)",
+        "boundary": "no connect logic in the dialog or the control; what the fields build and what is missing stays in AwsTunnelForm; the dialog asks the provider flag and never compares an engine id; MainWindow, ResultView and ShellViewModel are not edited",
+        "depends": ["B1"],
+        "governing_constraints": ["§0.2", "§0.4", "§2.3", "§2.5", "§4.5", "§1.9d"]
+      },
+      {
+        "id": "B4",
+        "files": [
+          ".claude/rules/security.md",
+          "docs/CLI.md",
+          "tests/Bearing.App.Tests/LiveAwsTunnelTests.cs"
+        ],
+        "acceptance": "SC10 (or stated not verified), SC11",
+        "verification": "dotnet build --nologo -v q; dotnet test --nologo -v q --no-build (full, per tech-stack-dotnet Build & Test Commands); dotnet format whitespace --verify-no-changes and dotnet format style --verify-no-changes; LiveAwsTunnelTests with the user's values in environment variables",
+        "boundary": "the rule text says only what was built and measured, and names what was not verified; the live values stay in environment variables, never in a file",
+        "depends": ["B2", "B3"],
+        "governing_constraints": ["§1.1", "§1.13", "§4.2", "§1.11"]
+      }
+    ]
+  }
+}

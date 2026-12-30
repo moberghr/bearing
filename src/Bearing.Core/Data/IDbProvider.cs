@@ -102,12 +102,27 @@ public interface IDbProvider
     bool SupportsTlsModes { get; }
 
     /// <summary>
-    /// Whether <see cref="ConnectionInfo.SshTunnel"/> can carry this engine's connection — a TCP forward to the
-    /// connection's host and port. True by default (every engine that dials a server). False for an engine that
-    /// reaches an HTTPS API by region and endpoint (DynamoDB): there is no host and port to forward, so the dialog
-    /// hides the SSH tab and a connect naming a tunnel is refused rather than routed somewhere meaningless.
+    /// Whether a tunnel — <see cref="ConnectionInfo.SshTunnel"/> or <see cref="ConnectionInfo.AwsTunnel"/> — can
+    /// carry this engine's connection: a TCP forward to the connection's host and port. True by default (every
+    /// engine that dials a server). False for an engine that reaches an HTTPS API by region and endpoint
+    /// (DynamoDB): there is no host and port to forward, so the dialog hides the Tunnel tab and a connect naming
+    /// either tunnel is refused rather than routed somewhere meaningless.
     /// </summary>
-    bool SupportsSshTunnel => true;
+    bool SupportsTunnel => true;
+
+    /// <summary>
+    /// Whether, through a tunnel, this engine still uses the connection's <c>Host</c> <b>as a name</b> — for the
+    /// certificate check, the <c>Host</c> header or a request signature — while dialling the tunnel's loopback
+    /// end. False by default: a driver that opens its own TCP socket is handed the loopback end and never looks
+    /// at the host again. True only for the engine that overrides
+    /// <see cref="CreateConnectionFactory(ConnectionInfo, string?, TunnelEndpoint)"/> to keep the real host.
+    /// <para>
+    /// Asked where a Host that is not a host name would be handed to such an engine: an AWS tunnel that looks
+    /// its Host up as an EC2 Name tag (<see cref="AwsTunnel.HostIsNameTag"/>) is not offered for it, and a
+    /// connect naming one is refused.
+    /// </para>
+    /// </summary>
+    bool TunnelUsesHostName => false;
 
     /// <summary>
     /// Place a failed statement's error (see <see cref="QueryError.SqlState"/>) on the neutral

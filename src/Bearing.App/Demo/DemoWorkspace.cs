@@ -58,6 +58,12 @@ public sealed class DemoWorkspace : IAsyncDisposable
     /// code path can reach the user's file.</summary>
     public FileVerifiedLogins VerifiedLogins { get; private set; } = null!;
 
+    /// <summary>The demo's own record of failed AWS logins (profile names and times), inside <see cref="_root"/>
+    /// — never the one in the data directory, which the app and the <c>bearing</c> command share. A demo
+    /// connection has no AWS tunnel, so nothing is expected to stamp it; it exists so no demo code path can
+    /// reach — or start a cooldown in — the user's file (§9.7).</summary>
+    public FileAwsLoginCooldown AwsLoginCooldown { get; private set; } = null!;
+
     /// <summary>
     /// Create the directory and the stores inside it. A unique name per launch, so two demo windows do not
     /// share a query log and neither inherits what the last one left behind — a demo that remembers the
@@ -74,6 +80,7 @@ public sealed class DemoWorkspace : IAsyncDisposable
             QueryLog = new SqliteQueryLog(Path.Combine(root, "query-log.sqlite"), retentionDays: 0),
             RecentProjects = new FileRecentProjects(Path.Combine(root, "recent.json")),
             VerifiedLogins = new FileVerifiedLogins(Path.Combine(root, "verified-logins.json")),
+            AwsLoginCooldown = new FileAwsLoginCooldown(Path.Combine(root, "aws-login-cooldown.json")),
         };
         return workspace;
     }
