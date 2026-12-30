@@ -45,8 +45,17 @@ namespace Bearing.Data.Search;
 /// covers the request as sent — the real host (also through a tunnel) and the exact body bytes.
 /// </para>
 /// <para>
-/// <b>Redirects are never followed</b>: a 3xx is a <see cref="SearchServerException"/> saying so. <b>A 401</b> is
-/// a <see cref="SearchSignInException"/>, classified <see cref="DbErrorKind.Authentication"/>.
+/// <b>Redirects are never followed</b>: a 3xx is a <see cref="SearchServerException"/> saying so. <b>A 401 with a
+/// <c>WWW-Authenticate</c> challenge</b> is a <see cref="SearchSignInException"/>, classified
+/// <see cref="DbErrorKind.Authentication"/>; <b>a 401 without one</b> did not ask for sign-in (AWS refusing a path,
+/// issue #209) and is a <see cref="SearchServerException"/> quoting the server (<see cref="SearchErrors.NoChallengeError"/>),
+/// classified <see cref="DbErrorKind.Unknown"/> so no password is asked for.
+/// </para>
+/// <para>
+/// <b>What the server is.</b> On Elasticsearch, <c>GET /</c> is read once per factory and kept
+/// (<see cref="ServerAsync"/>, <see cref="SearchServer"/>): the version picks the catalog and SQL paths, and a server
+/// below <see cref="SearchServer.Floor"/> is refused with a sentence naming its version. <see cref="TestConnectionAsync"/>
+/// — a session's connect — fills it from the request it sends anyway.
 /// </para>
 /// <para>
 /// <b>Tunnel.</b> With a <see cref="TunnelEndpoint"/>, the request URI still names the connection's real host and
@@ -105,6 +114,9 @@ public sealed class SearchConnectionFactory : IDbConnectionFactory
     private readonly object _keeping = new();
     private volatile ISearchApi? _api;
     private volatile bool _disposed;
+
+    /// <summary>What <c>GET /</c> said, once an answer came; null before. Only an answer is kept, never a failure.</summary>
+    private volatile SearchServer? _server;
 
     /// <summary>A factory over the real transport. Never throws for a setting: see the class remarks.</summary>
     /// <param name="secret">The password or API key; null or blank for none. Ignored for an AWS profile.</param>
@@ -170,11 +182,14 @@ public sealed class SearchConnectionFactory : IDbConnectionFactory
     internal Uri? BaseUri => (_api as HttpSearchApi)?.BaseUri;
 
     /// <summary>
-    /// <c>GET /</c>: 2xx is true. A server that does not serve the root (404 / 405, as OpenSearch Serverless
-    /// documents) is judged by <c>GET /_cat/indices?format=json&amp;h=index</c> instead. Every failure throws
-    /// its sentence — a refused setting as <see cref="SearchConfigurationException"/>, a 401 as
-    /// <see cref="SearchSignInException"/>, any other status as <see cref="SearchServerException"/>, no answer
-    /// as <see cref="SearchTransportException"/> — so the dialog's Test shows it.
+    /// <c>GET /</c>: 2xx is true — unless the answer reports an Elasticsearch below <see cref="SearchServer.Floor"/>,
+    /// which throws <see cref="SearchServerTooOldException"/> naming the version. The answer is kept as this
+    /// factory's <see cref="ServerAsync"/>. A server that does not serve the root (404 / 405, as OpenSearch
+    /// Serverless documents) is judged by <c>GET /_cat/indices?format=json&amp;h=index</c> instead. Every failure
+    /// throws its sentence — a refused setting as <see cref="SearchConfigurationException"/>, a 401 as
+    /// <see cref="SearchSignInException"/> (or, with no challenge, <see cref="SearchServerException"/>), any other
+    /// status as <see cref="SearchServerException"/>, no answer as <see cref="SearchTransportException"/> — so the
+    /// dialog's Test shows it.
     /// </summary>
     public async Task<bool> TestConnectionAsync(CancellationToken ct)
     {
@@ -186,11 +201,22 @@ public sealed class SearchConnectionFactory : IDbConnectionFactory
         var root = await SendAsync(HttpMethod.Get, "/", null, RootResponseLimitBytes, ct).ConfigureAwait(false);
         if (root.IsSuccess)
         {
+            // The fresh answer wins over one kept earlier (an Unknown from a refused root, say): it is what the server
+            // said just now, and the refusal is judged on it.
+            var server = ServerFrom(root);
+            _server = server;
+            if (server.RefusalSentence(Engine) is { } refused)
+            {
+                throw new SearchServerTooOldException(refused);
+            }
+
             return true;
         }
 
         if (root.StatusCode is 404 or 405)
         {
+            Remember(SearchServer.Unknown);
+
             var indices = await SendAsync(
                 HttpMethod.Get, "/_cat/indices?format=json&h=index", null, DefaultResponseLimitBytes, ct)
                 .ConfigureAwait(false);
@@ -204,6 +230,85 @@ public sealed class SearchConnectionFactory : IDbConnectionFactory
         }
 
         throw new SearchServerException(root.StatusCode, SearchErrors.ToQueryError(root.StatusCode, root.Body, null, null));
+    }
+
+    /// <summary>
+    /// What the server says it is (<see cref="SearchServer"/>), read from <c>GET /</c> once and kept for this
+    /// factory — after a session's <see cref="TestConnectionAsync"/> it is already known and nothing is sent. On
+    /// OpenSearch nothing is sent at all: no decision depends on it there (<see cref="SearchServer.Unknown"/>).
+    /// <para>
+    /// A 2xx is parsed. A root this server does not serve to this caller is <see cref="SearchServer.Unknown"/>, so the
+    /// requests are the ones Bearing sent before it read versions: kept for 404 / 405 (not served) and 403 (refused —
+    /// for example a role without the cluster privilege the root needs), which describe the server; for this call only
+    /// on any other 4xx and on a 401 that asked for no sign-in, which may not last. A 5xx or a 429 — the server could
+    /// not answer just now — throws <see cref="SearchServerException"/> naming the root: going on would pick paths on a
+    /// guess, and the failure would surface later as another request's misleading error. A 401 that asked for sign-in
+    /// and a transport failure throw, as for any request (<see cref="SendAsync"/>). Nothing that threw is kept.
+    /// </para>
+    /// </summary>
+    internal async Task<SearchServer> ServerAsync(CancellationToken ct)
+    {
+        if (_server is { } known)
+        {
+            return known;
+        }
+        if (Engine != SearchEngine.Elasticsearch)
+        {
+            return Remember(SearchServer.Unknown);
+        }
+
+        SearchResponse root;
+        try
+        {
+            root = await SendAsync(HttpMethod.Get, "/", null, RootResponseLimitBytes, ct).ConfigureAwait(false);
+        }
+        catch (SearchServerException e) when (e.StatusCode == 401)
+        {
+            // Only a 401 without a challenge reaches here (a challenged one is a SearchSignInException). A gateway's
+            // session may answer so and recover, so it is not kept.
+            return SearchServer.Unknown;
+        }
+
+        if (root.IsSuccess)
+        {
+            return Remember(ServerFrom(root));
+        }
+        if (root.StatusCode is 403 or 404 or 405)
+        {
+            return Remember(SearchServer.Unknown);
+        }
+        if (root.StatusCode is < 500 and not 429)
+        {
+            return SearchServer.Unknown;
+        }
+
+        var error = SearchErrors.ToQueryError(root.StatusCode, root.Body, null, null);
+        throw new SearchServerException(
+            root.StatusCode, error with { Message = SearchErrors.RootUnreadSentence(Engine, root.StatusCode, error.Message) });
+    }
+
+    /// <summary>
+    /// <see cref="ServerAsync"/>, refused when it reports an Elasticsearch below <see cref="SearchServer.Floor"/>:
+    /// throws <see cref="SearchServerTooOldException"/> naming the version. What the reader and the executor ask
+    /// before their first request — the schema browser's reader is built without a connection test.
+    /// </summary>
+    internal async Task<SearchServer> SupportedServerAsync(CancellationToken ct)
+    {
+        var server = await ServerAsync(ct).ConfigureAwait(false);
+
+        return server.RefusalSentence(Engine) is { } refused ? throw new SearchServerTooOldException(refused) : server;
+    }
+
+    /// <summary>The root answer read on Elasticsearch; Unknown on OpenSearch, whose report changes no request.</summary>
+    private SearchServer ServerFrom(SearchResponse root)
+        => Engine == SearchEngine.Elasticsearch ? SearchServer.Parse(root.Body) : SearchServer.Unknown;
+
+    /// <summary>Keep <paramref name="server"/> unless an answer is already kept, and return the kept one.</summary>
+    private SearchServer Remember(SearchServer server)
+    {
+        Interlocked.CompareExchange(ref _server, server, null);
+
+        return _server!;
     }
 
     /// <summary>
@@ -635,7 +740,8 @@ public sealed class SearchConnectionFactory : IDbConnectionFactory
         }
     }
 
-    /// <summary>The rules every answer passes: a 3xx is not followed, a 401 is the sign-in sentence.</summary>
+    /// <summary>The rules every answer passes: a 3xx is not followed; a 401 that asked for sign-in is the sign-in
+    /// sentence, and one that did not is the server's own reason (<see cref="SearchErrors.NoChallengeError"/>).</summary>
     private SearchResponse Judge(SearchResponse response)
     {
         if (response.StatusCode is >= 300 and < 400)
@@ -644,9 +750,13 @@ public sealed class SearchConnectionFactory : IDbConnectionFactory
                 response.StatusCode,
                 new QueryError(SearchErrors.RedirectSentence(response.StatusCode), SearchErrors.RedirectCode, null));
         }
-        if (response.StatusCode == 401)
+        if (response.StatusCode == 401 && response.Challenged)
         {
             throw new SearchSignInException(Engine, _settings?.Method ?? SearchAuthMethod.Basic, Info.User);
+        }
+        if (response.StatusCode == 401)
+        {
+            throw new SearchServerException(401, SearchErrors.NoChallengeError(Engine, response.Body));
         }
 
         return response;

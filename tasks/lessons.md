@@ -118,3 +118,19 @@ Reusable corrections and gotchas captured during work.
 - **What happened:** a test of "awaited, not fire-and-forget" passed against a fire-and-forget implementation,
   because the fake answered with a completed task. **Rule:** a fake that proves waiting holds a gate, and the test
   asserts "not complete" before opening it. **When:** any test whose claim is that something is awaited.
+
+## 2026-12-20 — Elasticsearch 6.8 and the challenge-less 401 (#209)
+
+- **What happened:** the issue's two failures and three more (typed mappings, `/_xpack/sql`, ES|QL's 405) were all
+  found by a 20-minute probe against 6.8.23 / 6.8.23-oss / 7.6.2 containers before any code; the live 6.8 suite then
+  reproduced the reported errors exactly when the version decisions were switched off. **Rule:** for a version or
+  flavour report, probe the old release's container over raw HTTP first and keep the table in the spec. **When:** any
+  "doesn't work on version X" issue against an engine reached over a wire protocol.
+- **What happened:** the first cut cached "version unknown" for every non-2xx root answer; three reviewers found that
+  a transient answer (5xx, a gateway's 401) would then pin the wrong paths for the pool's life, or skip the floor.
+  **Rule:** cache an "unknown" only for an answer that describes the server (403/404/405); a transient one is unknown
+  for that call, and one that says nothing at all (5xx/429) fails naming the request rather than guessing. **When:**
+  any lazily read server fact that later requests depend on.
+- **What happened:** `dotnet format` (whole solution) rewrote 13 files outside the change (pre-existing drift, e.g.
+  stacked `lock`s). **Rule:** run `dotnet format --include <changed files>` and restore anything else it touched.
+  **When:** every pre-commit format step on this repo until the drift is fixed.

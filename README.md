@@ -65,8 +65,14 @@ definition* lists the indices behind one), and each one's mapped fields with dot
 are not listed, but can still be queried by name. Elasticsearch needs a name with a dot or a dash quoted whole
 (`"logs-2026.11.21"`, `"user.name"`), and Bearing writes it so; OpenSearch reads dotted names bare.
 
-Tested against Elasticsearch 9.5.6 and OpenSearch 3.10.0 running in containers. **Not tested** against an Amazon
-OpenSearch Service domain, OpenSearch Serverless or Elastic Cloud.
+**Elasticsearch 6.8 or later.** Bearing reads the server's version when it connects and refuses an older one,
+naming it. On 6.x it uses the paths that release serves (SQL under `/_xpack/sql`). ES\|QL needs 8.11 or later, and
+the OSS build of Elasticsearch has no SQL: on such a server those statements are refused with a sentence that says
+so, and nothing is sent. A server that answers HTTP 401 without asking for sign-in (an AWS domain refusing a path,
+for example) gets its own message shown, not a request for a password.
+
+Tested against Elasticsearch 9.5.6 and 6.8.23 and OpenSearch 3.10.0 running in containers. **Not tested** against
+an Amazon OpenSearch Service domain, OpenSearch Serverless or Elastic Cloud.
 
 The `bearing` command reads both, for reads only — see [docs/CLI.md](docs/CLI.md).
 
@@ -148,10 +154,10 @@ somewhere else.
 The other engines' live suites skip the same way and have a script each: `./build/test-db-mssql.sh` (SQL
 Server), `./build/test-db-mysql.sh` (MariaDB and MySQL) and `./build/test-db-dynamodb.sh` (DynamoDB Local, the
 `bearing-dynamodb-test` container from `amazon/dynamodb-local` on **18000**, in memory, with no credentials to
-set up) and `./build/test-db-search.sh` (Elasticsearch on **19200** and OpenSearch on **19201**, security off, plus
-a secured Elasticsearch on **19202** for the sign-in tests). `BEARING_TEST_DYNAMODB_ENDPOINT` points the DynamoDB
-tests somewhere else, and `BEARING_TEST_ELASTICSEARCH_ENDPOINT` / `BEARING_TEST_OPENSEARCH_ENDPOINT` the search
-ones. A skip is not a pass — run the containers before trusting a green run.
+set up) and `./build/test-db-search.sh` (Elasticsearch on **19200** and OpenSearch on **19201**, security off, a
+secured Elasticsearch on **19202** for the sign-in tests, and Elasticsearch 6.8 on **19203**).
+`BEARING_TEST_DYNAMODB_ENDPOINT` points the DynamoDB tests somewhere else, and `BEARING_TEST_ELASTICSEARCH_ENDPOINT` /
+`BEARING_TEST_OPENSEARCH_ENDPOINT` / `BEARING_TEST_ELASTICSEARCH6_ENDPOINT` the search ones. A skip is not a pass — run the containers before trusting a green run.
 
 The default password is `squirrel` — a throwaway dev credential for the local test container, nothing to do
 with the app. Override it, and every other default, with `BEARING_TEST_PG_*` (`tests/Shared/PgTestServer.cs`).
