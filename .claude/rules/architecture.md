@@ -1,10 +1,17 @@
+---
+paths:
+  - "src/**"
+  - "Bearing.slnx"
+  - "Directory.{Build,Packages}.props"
+---
+
 # Architecture Rules (§2.x)
 
 Layered clean architecture. Reference: `.claude/references/architecture-principles.md`.
 
 ## §2.1 — `Bearing.Core` is dependency-free
 `Core` holds only abstractions and records: `Data/`, `Schema/`, `Workspace/`, `Logging/`, `Completion/`,
-`Updates/`.
+`Explain/`, `Updates/`.
 - NEVER add a `PackageReference` or `ProjectReference` to `Bearing.Core`.
 - Every other project references `Core`; `Core` references nothing. Provider/impl types (Npgsql, SQLite,
   Avalonia) live in the outer projects and are injected behind `Core` interfaces
@@ -18,7 +25,8 @@ Core  ←  Sql, Data, Persistence, Updates  ←  Sessions  ←  Results  ←  Ap
 - `Sql` (SQL parsing/completion; one dialect per engine — `PostgresDialect`, `SqlServerDialect`, `MySqlDialect`, `PartiQlDialect`, which has no grammar and reads PartiQL with the PostgreSQL lexer, and `ElasticsearchDialect` / `OpenSearchDialect`, which have none either and read their four languages with the hand-written `SearchScan`), `Data` (Postgres/Npgsql, SQL Server, MySQL/MariaDB, `Data/DynamoDb` over the AWS SDK, `Data/Search` — Elasticsearch and OpenSearch over plain `HttpClient` — and `Data/Aws`, the profile lookup DynamoDB and OpenSearch share), `Persistence` (SQLite), `Updates`
   (Velopack release feed / self-update) each depend on `Core` only.
 - `Sessions` depends on `Core`, `Sql` and `Data` — see §2.6.
-- `Results` depends on those plus `Sessions` — see §2.7.
+- `Results` depends on `Core`, `Sql` and `Sessions` — see §2.7.
+- `Demo` (the provider behind demo mode, §9.7) depends on `Core` only; in `src`, only `App` references it.
 - `App` (Avalonia MVVM) composes them; `Desktop` is the thin entry point.
 - `Cli` is a **second host** over the same `Sessions`, not a layer under `App`: a windowless console exe
   with its own composition root (§1.11). It must never reference `App`.
@@ -32,8 +40,9 @@ Core  ←  Sql, Data, Persistence, Updates  ←  Sessions  ←  Results  ←  Ap
   binding surface stable when refactoring; extract helpers behind thin delegating members.
 
 ## §2.4 — Composition root
-- All wiring is manual `new` in `src/Bearing.App/App.axaml.cs`. There is no DI container despite the
-  `Microsoft.Extensions.DependencyInjection` reference — construct dependencies explicitly and pass them in.
+- All wiring is manual `new` in `src/Bearing.App/App.axaml.cs`. There is no DI container (no project
+  references `Microsoft.Extensions.DependencyInjection`; only an unused version entry in
+  `Directory.Packages.props` is left) — construct dependencies explicitly and pass them in.
 
 ## §2.5 — Pure logic extraction
 - Prefer pulling pure, testable logic (SQL building, result shaping, key/gesture parsing, fuzzy ranking)
