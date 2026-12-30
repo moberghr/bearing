@@ -56,7 +56,7 @@ Highest-impact rules — most damaging when broken. Full standards live in `.cla
 
 ## Conventions
 
-- **Style:** file-scoped namespaces, `var` for locals, early return over `else`, braces on all control flow (the existing code has about 2,000 one-line `if (…) return;` guards without braces: leave those alone unless you change them). Full guide: `.claude/references/dotnet/coding-guidelines.md`.
+- **Style:** file-scoped namespaces, `var` for locals, early return over `else`, braces on all control flow, except an `if` that only leaves: `if (…) return;` on one line is fine, and so are `throw`, `continue` and `break`. Older one-line statements that do something else stay as they are until you change them. Full guide: `.claude/references/dotnet/coding-guidelines.md`.
 - **Testing:** xUnit v2 only (no NUnit/MSTest). No mocking library and no EF InMemory — use hand-rolled fakes (`tests/**/Fakes.cs`). Live database tests use `Xunit.SkippableFact` + `BEARING_TEST_*`. Headless UI tests in `tests/Bearing.App.Tests/Ui/` on `Avalonia.Headless` (§4.5).
 - **Input:** keyboard handling goes through the unified `src/Bearing.App/Input/` pipeline (keymap + command registry); register a command, don't hand-roll `OnKeyDown`.
 - **Data:** propagate `CancellationToken` through async DB calls; keep DML parameterized; respect `SessionLease` on long reads.

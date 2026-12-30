@@ -710,15 +710,24 @@ var blog = new Blog
 
 Use `braces` around statements with control flow keywords (`if`, `else`, `while`, `for`, `foreach`), even if statement block is one line.
 
+The one exception is an `if` without an `else` that only leaves (`return`, `throw`, `continue`, `break`). It may stand on one line without braces, if the whole statement fits on that line.
+
 ```C#
 // bad
-if (x > 10) return;
+if (x > 10) total += x;
+
+if (x > 10)
+    return;
 
 // good
 if (x > 10)
 {
-    return;
+    total += x;
 }
+
+if (x > 10) return;
+
+if (name is null) throw new ArgumentException("A name is needed.");
 ```
 
 ## Other
