@@ -180,14 +180,14 @@ public class SearchConnectionFactoryTests
     }
 
     [Theory]
-    [InlineData(nameof(SearchAuthMethod.None),     false, null)]
-    [InlineData(nameof(SearchAuthMethod.Basic),    false, SearchErrors.SecretNoTlsSentence)]
-    [InlineData(nameof(SearchAuthMethod.ApiKey),   false, SearchErrors.SecretNoTlsSentence)]
+    [InlineData(nameof(SearchAuthMethod.None), false, null)]
+    [InlineData(nameof(SearchAuthMethod.Basic), false, SearchErrors.SecretNoTlsSentence)]
+    [InlineData(nameof(SearchAuthMethod.ApiKey), false, SearchErrors.SecretNoTlsSentence)]
     [InlineData(nameof(SearchAuthMethod.AwsSigV4), false, SearchErrors.AwsNoTlsSentence)]
-    [InlineData(nameof(SearchAuthMethod.None),     true,  null)]
-    [InlineData(nameof(SearchAuthMethod.Basic),    true,  null)]
-    [InlineData(nameof(SearchAuthMethod.ApiKey),   true,  null)]
-    [InlineData(nameof(SearchAuthMethod.AwsSigV4), true,  null)]
+    [InlineData(nameof(SearchAuthMethod.None), true, null)]
+    [InlineData(nameof(SearchAuthMethod.Basic), true, null)]
+    [InlineData(nameof(SearchAuthMethod.ApiKey), true, null)]
+    [InlineData(nameof(SearchAuthMethod.AwsSigV4), true, null)]
     public void The_fallback_is_refused_for_every_sign_in_that_sends_a_secret_unless_the_host_is_loopback(
         string method, bool loopback, string? refusal)
         => Assert.Equal(refusal, SearchConnectionFactory.RefusedFallback(Enum.Parse<SearchAuthMethod>(method), loopback));
@@ -368,7 +368,8 @@ public class SearchConnectionFactoryTests
     {
         var engine = Enum.Parse<SearchEngine>(engineName);
         await using var server = LoopbackServer.Plain(_ => new Canned(401,
-            """{"error":{"type":"security_exception","reason":"missing authentication credentials"},"status":401}"""));
+            """{"error":{"type":"security_exception","reason":"missing authentication credentials"},"status":401}""",
+            ("WWW-Authenticate", "Basic realm=\"security\"")));
         await using var factory = new SearchConnectionFactory(engine, Info(server.Port, TlsMode.Disable, user: " "), null);
 
         var refused = await Assert.ThrowsAsync<SearchSignInException>(() => factory.TestConnectionAsync(CancellationToken.None));
@@ -569,7 +570,7 @@ public class SearchConnectionFactoryTests
     [Fact]
     public async Task A_401_to_a_signed_request_names_the_profile()
     {
-        await using var server = LoopbackServer.Plain(_ => new Canned(401, "{}"));
+        await using var server = LoopbackServer.Plain(_ => new Canned(401, "{}", ("WWW-Authenticate", "AWS4-HMAC-SHA256")));
         var source = new FakeCredentials(new Amazon.Runtime.ImmutableCredentials(FakeAccessKey, FakeSecretKey, null));
         await using var factory = Signed(
             Info(server.Port, TlsMode.Disable, user: "dev", kind: CredentialKind.AwsProfile, region: "eu-west-1"), source);
@@ -1004,6 +1005,180 @@ public class SearchConnectionFactoryTests
         Assert.DoesNotContain("wrong-password", refused.Message);
     }
 
+    /// <summary>#209: AWS refuses a path it blocks with a 401 that asks for no sign-in. Over the real transport the
+    /// missing challenge is seen, and the answer is the server's own reason — not "no user or password", and not a
+    /// sign-in failure a password prompt could fix.</summary>
+    [Fact]
+    public async Task A_401_without_a_challenge_quotes_the_server_and_is_not_a_sign_in_failure()
+    {
+        await using var server = LoopbackServer.Plain(_ => new Canned(401, """{"Message":"Your request: '/_sql' is not allowed."}"""));
+        await using var factory = new SearchConnectionFactory(SearchEngine.Elasticsearch, Info(server.Port, TlsMode.Disable), null);
+
+        var failure = await Assert.ThrowsAsync<SearchServerException>(
+            () => factory.SendAsync(HttpMethod.Post, "/_sql?format=json", [], 1024, CancellationToken.None));
+
+        Assert.Equal(401, failure.StatusCode);
+        Assert.Equal(
+            "Elasticsearch answered HTTP 401 without asking for sign-in, so different credentials may not help. "
+            + "It said: Your request: '/_sql' is not allowed.",
+            failure.Message);
+        Assert.DoesNotContain("no user or password", failure.Message);
+        Assert.Equal(DbErrorKind.Unknown, SearchErrors.Classify(failure));
+        Assert.Equal(DbErrorKind.Unknown, SearchErrors.ClassifyState(failure.Error.SqlState));
+    }
+
+    /// <summary>The fail-closed side: the same 401 with a challenge is still the sign-in sentence, so deleting the
+    /// header check turns one of these two tests red.</summary>
+    [Fact]
+    public async Task The_same_401_with_a_challenge_is_the_sign_in_failure()
+    {
+        await using var server = LoopbackServer.Plain(_ => new Canned(401, """{"Message":"Unauthorized"}""",
+            ("WWW-Authenticate", "Basic realm=\"security\"")));
+        await using var factory = new SearchConnectionFactory(SearchEngine.Elasticsearch, Info(server.Port, TlsMode.Disable), null);
+
+        var refused = await Assert.ThrowsAsync<SearchSignInException>(
+            () => factory.SendAsync(HttpMethod.Post, "/_sql?format=json", [], 1024, CancellationToken.None));
+
+        Assert.Equal(SearchErrors.SignInSentence(SearchEngine.Elasticsearch, SearchAuthMethod.None, null), refused.Message);
+    }
+
+    // ---- What the server is (#209) -----------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("6.7.2")]
+    [InlineData("5.6.16")]
+    public async Task The_test_refuses_an_elasticsearch_below_6_8_naming_its_version(string number)
+    {
+        var api = new FakeSearchApi(Root(number));
+        await using var factory = new SearchConnectionFactory(api, SearchEngine.Elasticsearch, Info(9200, TlsMode.Disable));
+
+        var refused = await Assert.ThrowsAsync<SearchServerTooOldException>(() => factory.TestConnectionAsync(CancellationToken.None));
+
+        Assert.Equal($"This server reports Elasticsearch {number}. Bearing works with Elasticsearch 6.8 and later.", refused.Message);
+        Assert.Equal(DbErrorKind.Unknown, SearchErrors.Classify(refused));
+        await Assert.ThrowsAsync<SearchServerTooOldException>(() => factory.SupportedServerAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task The_test_keeps_what_the_root_said_so_the_server_is_known_without_another_request()
+    {
+        var api = new FakeSearchApi(Root("6.8.23"));
+        await using var factory = new SearchConnectionFactory(api, SearchEngine.Elasticsearch, Info(9200, TlsMode.Disable));
+
+        Assert.True(await factory.TestConnectionAsync(CancellationToken.None));
+        api.Next = new SearchResponse(500, [], []);
+        var server = await factory.SupportedServerAsync(CancellationToken.None);
+
+        Assert.Equal(new Version(6, 8, 23), server.Version);
+        Assert.Equal(1, api.Calls);
+    }
+
+    [Fact]
+    public async Task The_server_is_read_once_and_kept()
+    {
+        var api = new FakeSearchApi(Root("7.6.2"));
+        await using var factory = new SearchConnectionFactory(api, SearchEngine.Elasticsearch, Info(9200, TlsMode.Disable));
+
+        var first = await factory.ServerAsync(CancellationToken.None);
+        var second = await factory.ServerAsync(CancellationToken.None);
+
+        Assert.Equal(new Version(7, 6, 2), first.Version);
+        Assert.Same(first, second);
+        Assert.Equal(1, api.Calls);
+    }
+
+    /// <summary>A root this caller will not be served is no version: the requests stay the ones Bearing always sent.
+    /// 403 / 404 / 405 describe the server and are kept (one request); any other 4xx, and a 401 that asked for no
+    /// sign-in (a gateway session may recover), are Unknown for that call only (asked again).</summary>
+    [Theory]
+    [InlineData(403, 1)]
+    [InlineData(404, 1)]
+    [InlineData(405, 1)]
+    [InlineData(401, 2)]
+    [InlineData(400, 2)]
+    [InlineData(410, 2)]
+    public async Task A_root_that_is_not_served_to_this_caller_is_an_unknown_server(int status, int requests)
+    {
+        var api = new FakeSearchApi(new SearchResponse(status, [], []));
+        await using var factory = new SearchConnectionFactory(api, SearchEngine.Elasticsearch, Info(9200, TlsMode.Disable));
+
+        Assert.Same(SearchServer.Unknown, await factory.SupportedServerAsync(CancellationToken.None));
+        Assert.Same(SearchServer.Unknown, await factory.SupportedServerAsync(CancellationToken.None));
+
+        Assert.Equal(requests, api.Calls);
+    }
+
+    /// <summary>A root that failed for a reason that says nothing about the version fails the call naming the root —
+    /// nothing is sent on a guess — and is not kept: the next call asks again and reads the version.</summary>
+    [Theory]
+    [InlineData(500)]
+    [InlineData(503)]
+    [InlineData(429)]
+    public async Task A_root_that_failed_fails_the_call_naming_it_and_is_asked_again(int status)
+    {
+        var api = new FakeSearchApi(new SearchResponse(status, Encoding.UTF8.GetBytes("""{"error":{"type":"x","reason":"busy"}}"""), []));
+        await using var factory = new SearchConnectionFactory(api, SearchEngine.Elasticsearch, Info(9200, TlsMode.Disable));
+
+        var failure = await Assert.ThrowsAsync<SearchServerException>(() => factory.SupportedServerAsync(CancellationToken.None));
+        api.Next = Root("6.8.23");
+        var server = await factory.SupportedServerAsync(CancellationToken.None);
+
+        Assert.Equal(status, failure.StatusCode);
+        Assert.Equal(
+            $"Could not read the server's version: Elasticsearch answered GET / with HTTP {status}, so nothing else was "
+            + "sent. It said: busy",
+            failure.Message);
+        Assert.Equal(new Version(6, 8, 23), server.Version);
+        Assert.Equal(2, api.Calls);
+    }
+
+    [Fact]
+    public async Task A_root_401_that_asks_for_sign_in_is_the_sign_in_failure_and_not_kept()
+    {
+        var api = new FakeSearchApi(new SearchResponse(401, [], []) { Challenged = true });
+        await using var factory = new SearchConnectionFactory(api, SearchEngine.Elasticsearch, Info(9200, TlsMode.Disable));
+
+        await Assert.ThrowsAsync<SearchSignInException>(() => factory.ServerAsync(CancellationToken.None));
+        api.Next = Root("7.6.2");
+
+        Assert.Equal(new Version(7, 6, 2), (await factory.ServerAsync(CancellationToken.None)).Version);
+    }
+
+    [Fact]
+    public async Task An_elasticsearch_root_that_is_not_served_is_kept_by_the_test_so_nothing_asks_again()
+    {
+        var api = new FakeSearchApi(new SearchResponse(404, [], []));
+        await using var factory = new SearchConnectionFactory(api, SearchEngine.Elasticsearch, Info(9200, TlsMode.Disable));
+        await Assert.ThrowsAsync<SearchServerException>(() => factory.TestConnectionAsync(CancellationToken.None)); // the index list 404s too
+        var calls = api.Calls;
+
+        Assert.Same(SearchServer.Unknown, await factory.SupportedServerAsync(CancellationToken.None));
+        Assert.Equal(calls, api.Calls);
+    }
+
+    /// <summary>The test judges the root it just read, even when an earlier call kept an Unknown (a 403 then).</summary>
+    [Fact]
+    public async Task The_test_refuses_on_its_fresh_answer_over_a_kept_unknown()
+    {
+        var api = new FakeSearchApi(new SearchResponse(403, [], []));
+        await using var factory = new SearchConnectionFactory(api, SearchEngine.Elasticsearch, Info(9200, TlsMode.Disable));
+        Assert.Same(SearchServer.Unknown, await factory.ServerAsync(CancellationToken.None));
+        api.Next = Root("5.6.16");
+
+        await Assert.ThrowsAsync<SearchServerTooOldException>(() => factory.TestConnectionAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<SearchServerTooOldException>(() => factory.SupportedServerAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task On_opensearch_the_server_is_never_asked()
+    {
+        var api = new FakeSearchApi(Root("6.0.0"));
+        await using var factory = new SearchConnectionFactory(api, SearchEngine.OpenSearch, Info(9200, TlsMode.Disable));
+
+        Assert.Same(SearchServer.Unknown, await factory.SupportedServerAsync(CancellationToken.None));
+        Assert.Equal(0, api.Calls);
+    }
+
     [Theory]
     [InlineData(404)]
     [InlineData(405)]
@@ -1142,7 +1317,7 @@ public class SearchConnectionFactoryTests
     [Fact]
     public async Task A_handed_in_api_still_gets_the_redirect_and_sign_in_rules()
     {
-        var api = new FakeSearchApi(new SearchResponse(401, [], []));
+        var api = new FakeSearchApi(new SearchResponse(401, [], []) { Challenged = true });
         await using var factory = new SearchConnectionFactory(api, SearchEngine.OpenSearch, Info(9200, TlsMode.Require, user: "admin"));
 
         await Assert.ThrowsAsync<SearchSignInException>(
@@ -1163,6 +1338,10 @@ public class SearchConnectionFactoryTests
     }
 
     // ---- Helpers -----------------------------------------------------------------------------------------
+
+    /// <summary>A <c>GET /</c> answer reporting <paramref name="number"/> as the version.</summary>
+    private static SearchResponse Root(string number)
+        => new(200, Encoding.UTF8.GetBytes($$$"""{"version":{"number":"{{{number}}}","build_flavor":"default"}}"""), []);
 
     private static int ClosedPort()
     {

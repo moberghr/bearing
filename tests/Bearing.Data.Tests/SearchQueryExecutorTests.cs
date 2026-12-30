@@ -313,7 +313,7 @@ public class SearchQueryExecutorTests
             ? SqlFirst(SearchEngine.Elasticsearch, 1, cursor: "c1")
             : status == 0
                 ? throw new HttpRequestException("connection reset")
-                : Error(status, """{"error":{"type":"illegal_argument_exception","reason":"no"},"status":500}"""));
+                : Error(status, """{"error":{"type":"illegal_argument_exception","reason":"no"},"status":500}""") with { Challenged = status == 401 });
         var executor = Executor(api, SearchEngine.Elasticsearch);
         var token = await TokenAsync(executor, api);
 
@@ -1058,6 +1058,187 @@ public class SearchQueryExecutorTests
         Assert.Empty(api.Requests);
     }
 
+    // ---- older Elasticsearch (#209) --------------------------------------------------------------------
+
+    /// <summary>6.8 as measured: SQL, its cursor and its close all under <c>/_xpack/sql</c>; the server is asked once.</summary>
+    [Fact]
+    public async Task On_6_8_sql_its_continuation_and_its_close_go_to_xpack_sql()
+    {
+        var api = new FakeSearchApi(r => r.Query is not null
+            ? SqlFirst(SearchEngine.Elasticsearch, 2, cursor: "c1")
+            : r.Path == "/_xpack/sql/close" ? Json("""{"succeeded":true}""") : SqlLater(SearchEngine.Elasticsearch, [[3, "\"c\""]], cursor: "c2"));
+        api.Root = RootOf("6.8.23");
+        var executor = Executor(api, SearchEngine.Elasticsearch);
+
+        var first = Assert.Single(await executor.ExecuteAsync("SELECT n, name FROM logs", new QueryOptions { MaxRows = 2 }, CancellationToken.None));
+        var second = await executor.ExecuteContinuationAsync(first.Continuation!, 2, CancellationToken.None);
+        await executor.ReleaseContinuationAsync(second.Continuation!, CancellationToken.None);
+
+        Assert.True(second.Success);
+        Assert.Equal(["/_xpack/sql?format=json", "/_xpack/sql?format=json", "/_xpack/sql/close"], api.Requests.Select(r => r.Path));
+        Assert.Equal("""{"cursor":"c2"}""", api.Requests[2].Body);
+        Assert.Equal(1, api.RootRequests);
+    }
+
+    [Fact]
+    public async Task On_6_8_a_stream_reads_and_closes_its_cursor_under_xpack_sql()
+    {
+        var api = new FakeSearchApi(r => r.Query is not null
+            ? SqlFirst(SearchEngine.Elasticsearch, 2, cursor: "c1")
+            : Json("""{"succeeded":true}"""));
+        api.Root = RootOf("6.8.23");
+
+        await Stream(Executor(api, SearchEngine.Elasticsearch), "SELECT n FROM logs", new QueryOptions { MaxRows = 2, BatchRows = 2 });
+
+        Assert.Equal(["/_xpack/sql?format=json", "/_xpack/sql/close"], api.Requests.Select(r => r.Path));
+    }
+
+    /// <summary>ES|QL before 8.11 answers <c>/_query</c> with a 405 naming an HTTP method (measured on 6.8); Bearing
+    /// says why instead, sends nothing, and the batch stops there as at any failure.</summary>
+    [Theory]
+    [InlineData("8.10.4")]
+    [InlineData("7.17.0")]
+    public async Task Esql_before_8_11_is_refused_with_nothing_sent_and_the_batch_stops(string number)
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 1));
+        api.Root = RootOf(number);
+
+        var results = await Executor(api, SearchEngine.Elasticsearch).ExecuteAsync(
+            "SELECT a FROM logs; FROM logs | LIMIT 5; SELECT b FROM logs", new QueryOptions(), CancellationToken.None);
+
+        Assert.Equal(2, results.Count);
+        Assert.True(results[0].Success);
+        Assert.Equal(1, results[1].StatementIndex);
+        Assert.Equal(new SearchServer(Version.Parse(number), "default").EsqlUnavailableSentence(SearchEngine.Elasticsearch), results[1].Error!.Message);
+        Assert.Equal(["SELECT a FROM logs"], api.Requests.Select(r => r.Query));
+        var streamed = await Assert.ThrowsAsync<NotSupportedException>(() => Stream(
+            Executor(api, SearchEngine.Elasticsearch), "FROM logs | LIMIT 5", new QueryOptions()));
+        Assert.Equal(results[1].Error!.Message, streamed.Message);
+        Assert.Single(api.Requests);
+    }
+
+    [Fact]
+    public async Task A_stream_refuses_sql_on_an_oss_build_and_fails_below_6_8_with_nothing_sent()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 1));
+        api.Root = RootOf("7.10.2", flavor: "oss");
+
+        var oss = await Assert.ThrowsAsync<NotSupportedException>(() => Stream(
+            Executor(api, SearchEngine.Elasticsearch), "SELECT a FROM logs", new QueryOptions()));
+        api.Root = RootOf("6.4.0");
+        var old = await Assert.ThrowsAsync<SearchServerTooOldException>(() => Stream(
+            Executor(api, SearchEngine.Elasticsearch), "SELECT a FROM logs", new QueryOptions()));
+
+        Assert.StartsWith("This server reports the OSS build of Elasticsearch 7.10.2", oss.Message);
+        Assert.Equal("This server reports Elasticsearch 6.4.0. Bearing works with Elasticsearch 6.8 and later.", old.Message);
+        Assert.Empty(api.Requests);
+    }
+
+    /// <summary>The root, when not known yet, is a request under the statement timeout like any other on the stream:
+    /// our clock firing comes out as the timeout naming the setting.</summary>
+    [Fact]
+    public async Task A_stream_whose_root_outlasts_the_statement_timeout_is_the_timeout()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 1)) { RootDelay = Timeout.InfiniteTimeSpan };
+
+        var timeout = await Assert.ThrowsAsync<TimeoutException>(() => Stream(
+            Executor(api, SearchEngine.Elasticsearch, timeoutSeconds: 1), "SELECT a FROM logs", new QueryOptions()));
+
+        Assert.Equal(SearchErrors.TimeoutSentence(SearchEngine.Elasticsearch, 1), timeout.Message);
+        Assert.Empty(api.Requests);
+    }
+
+    /// <summary>The AWS case of #209 end to end on a statement: a 401 with no challenge is the server's own reason,
+    /// and the provider does not classify it as a sign-in failure — so the App's password retry does not ask.</summary>
+    [Fact]
+    public async Task A_statement_answered_401_without_a_challenge_is_the_servers_reason_and_not_a_sign_in()
+    {
+        var api = new FakeSearchApi(_ => Error(401, """{"Message":"Your request: '/_sql' is not allowed."}"""));
+
+        var result = Assert.Single(await Executor(api, SearchEngine.Elasticsearch)
+            .ExecuteAsync("SELECT a FROM logs", new QueryOptions(), CancellationToken.None));
+
+        Assert.EndsWith("It said: Your request: '/_sql' is not allowed.", result.Error!.Message);
+        Assert.NotEqual(DbErrorKind.Authentication, SearchProvider.Elasticsearch().Classify(result.Error));
+    }
+
+    /// <summary>A release on an executor whose factory has not read the server yet asks the root first (on the close's
+    /// clock): a 6.8 token is closed under /_xpack/sql; a root that fails sends no close and the release stays quiet.</summary>
+    [Fact]
+    public async Task A_release_on_a_fresh_connection_asks_the_root_and_closes_where_the_server_serves_sql()
+    {
+        var api = new FakeSearchApi(r => r.Query is not null ? SqlFirst(SearchEngine.Elasticsearch, 1, cursor: "c1") : Json("""{"succeeded":true}"""));
+        api.Root = RootOf("6.8.23");
+        var token = await TokenAsync(Executor(api, SearchEngine.Elasticsearch), api);
+        var roots = api.RootRequests;
+
+        await Executor(api, SearchEngine.Elasticsearch).ReleaseContinuationAsync(token, CancellationToken.None);
+
+        Assert.Equal("/_xpack/sql/close", Assert.Single(api.Requests).Path);
+        Assert.Equal(roots + 1, api.RootRequests);
+
+        api.Requests.Clear();
+        api.Root = Error(503, """{"error":{"type":"x","reason":"busy"}}""");
+        await Executor(api, SearchEngine.Elasticsearch).ReleaseContinuationAsync(token, CancellationToken.None);
+
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task Esql_from_8_11_is_sent()
+    {
+        var api = new FakeSearchApi(_ => Piped(SearchEngine.Elasticsearch, 1));
+        api.Root = RootOf("8.11.0");
+
+        var result = Assert.Single(await Executor(api, SearchEngine.Elasticsearch)
+            .ExecuteAsync("FROM logs | LIMIT 5", new QueryOptions(), CancellationToken.None));
+
+        Assert.True(result.Success);
+        Assert.Equal([EsQl], api.Requests.Select(r => r.Path));
+    }
+
+    /// <summary>An OSS build has no Elasticsearch SQL and answers it as a request for an index named <c>_xpack</c>
+    /// (measured on 6.8.23-oss); Bearing says so and sends nothing.</summary>
+    [Fact]
+    public async Task Sql_on_an_oss_build_is_refused_with_nothing_sent()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 1));
+        api.Root = RootOf("6.8.23", flavor: "oss");
+
+        var result = Assert.Single(await Executor(api, SearchEngine.Elasticsearch)
+            .ExecuteAsync("SELECT a FROM logs", new QueryOptions(), CancellationToken.None));
+
+        Assert.StartsWith("This server reports the OSS build of Elasticsearch 6.8.23", result.Error!.Message);
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task A_statement_to_a_server_below_6_8_fails_naming_its_version_and_sends_nothing()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.Elasticsearch, 1));
+        api.Root = RootOf("6.2.4");
+
+        var result = Assert.Single(await Executor(api, SearchEngine.Elasticsearch)
+            .ExecuteAsync("SELECT a FROM logs", new QueryOptions(), CancellationToken.None));
+
+        Assert.Equal("This server reports Elasticsearch 6.2.4. Bearing works with Elasticsearch 6.8 and later.", result.Error!.Message);
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task On_opensearch_the_server_is_never_asked()
+    {
+        var api = new FakeSearchApi(_ => SqlFirst(SearchEngine.OpenSearch, 1));
+        api.Root = RootOf("6.0.0", flavor: "oss");
+
+        var result = Assert.Single(await Executor(api, SearchEngine.OpenSearch)
+            .ExecuteAsync("SELECT a FROM logs", new QueryOptions(), CancellationToken.None));
+
+        Assert.True(result.Success);
+        Assert.Equal(0, api.RootRequests);
+        Assert.Equal([OsSql], api.Requests.Select(r => r.Path));
+    }
+
     // ---- helpers ---------------------------------------------------------------------------------------
 
     private static SearchQueryExecutor Executor(FakeSearchApi api, SearchEngine engine, int timeoutSeconds = 0)
@@ -1135,6 +1316,10 @@ public class SearchQueryExecutorTests
 
     private static SearchResponse Error(int status, string body) => new(status, Encoding.UTF8.GetBytes(body), []);
 
+    /// <summary>A <c>GET /</c> answer reporting <paramref name="number"/> and <paramref name="flavor"/>.</summary>
+    private static SearchResponse RootOf(string number, string flavor = "default")
+        => Json($$$"""{"version":{"number":"{{{number}}}","build_flavor":"{{{flavor}}}"},"tagline":"You Know, for Search"}""");
+
     /// <summary>One request as the fake saw it: the method, the path and the body as text, and whether its token was
     /// already cancelled when it arrived (a real transport would not have sent it).</summary>
     private sealed record Sent(HttpMethod Method, string Path, string Body, long MaxResponseBytes, bool ArrivedCanceled = false)
@@ -1156,7 +1341,9 @@ public class SearchQueryExecutorTests
     /// <summary>
     /// The whole transport, as <see cref="ISearchApi"/>: records every request and answers with what the test's
     /// responder says. <see cref="Delay"/> holds each answer back until the request's token is cancelled (or the
-    /// delay passes), and <see cref="Canceled"/> says whether that happened.
+    /// delay passes), and <see cref="Canceled"/> says whether that happened. <c>GET /</c> (what the server is, #209) is
+    /// answered at once with <see cref="Root"/> and counted in <see cref="RootRequests"/>, never in
+    /// <see cref="Requests"/>, and neither delayed nor thrown.
     /// </summary>
     private sealed class FakeSearchApi(Func<Sent, SearchResponse> respond) : ISearchApi
     {
@@ -1169,9 +1356,28 @@ public class SearchQueryExecutorTests
         /// <summary>Thrown for every request (after it is recorded) instead of answering.</summary>
         public Exception? Throw { get; set; }
 
+        /// <summary>The answer to <c>GET /</c>: a 9.5.6 server unless the test says otherwise.</summary>
+        public SearchResponse Root { get; set; } = RootOf("9.5.6");
+
+        public int RootRequests { get; private set; }
+
+        /// <summary>Holds the root's answer back until the request's token is cancelled (or the delay passes).</summary>
+        public TimeSpan? RootDelay { get; set; }
+
         public async Task<SearchResponse> SendAsync(
             HttpMethod method, string pathAndQuery, byte[]? jsonBody, long maxResponseBytes, CancellationToken ct)
         {
+            if (pathAndQuery == "/")
+            {
+                RootRequests++;
+                if (RootDelay is { } rootDelay)
+                {
+                    await Task.Delay(rootDelay, ct);
+                }
+
+                return Root;
+            }
+
             var sent = new Sent(
                 method, pathAndQuery, jsonBody is null ? "" : Encoding.UTF8.GetString(jsonBody), maxResponseBytes,
                 ct.IsCancellationRequested);

@@ -52,12 +52,40 @@ internal static class SearchMappings
     /// <summary>
     /// The fields of one index's <c>mappings</c> object (the value under <c>{index: {mappings: …}}</c>): its
     /// <c>properties</c>, flattened. An index with no <c>properties</c> (nothing indexed yet) has no fields.
+    /// <para>
+    /// <b>A typed mapping is not "no fields" (#209, §1.1).</b> Elasticsearch 6.x nests a type level
+    /// (<c>{mappings: {_doc: {properties: …}}}</c>) unless asked not to; read as typeless it would list every index
+    /// with no columns and no error. A <c>mappings</c> with no <c>properties</c> but a member (other than
+    /// <c>_meta</c>, whose content is the user's, and <c>runtime</c>, whose fields have any name) holding a
+    /// <c>properties</c> object throws
+    /// <see cref="JsonException"/>, which the reader words as an answer it could not read.
+    /// </para>
     /// </summary>
     internal static IReadOnlyList<SearchField> Fields(JsonElement mappings)
-        => mappings.ValueKind == JsonValueKind.Object
-           && mappings.TryGetProperty("properties", out var properties)
-            ? Flatten(properties)
-            : [];
+    {
+        if (mappings.ValueKind != JsonValueKind.Object)
+        {
+            return [];
+        }
+        if (mappings.TryGetProperty("properties", out var properties))
+        {
+            return Flatten(properties);
+        }
+
+        foreach (var member in mappings.EnumerateObject())
+        {
+            // _meta is the user's free-form object and runtime holds fields by name (one may be named "properties").
+            if (member.Name is not ("_meta" or "runtime")
+                && member.Value.ValueKind == JsonValueKind.Object
+                && member.Value.TryGetProperty("properties", out var typed)
+                && typed.ValueKind == JsonValueKind.Object)
+            {
+                throw new JsonException("The mapping nests a type level, which is not the typeless shape Bearing reads.");
+            }
+        }
+
+        return [];
+    }
 
     /// <summary>A <c>properties</c> object flattened by the rules in the class remarks, in the server's order.</summary>
     internal static IReadOnlyList<SearchField> Flatten(JsonElement properties)

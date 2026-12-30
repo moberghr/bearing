@@ -140,6 +140,9 @@ public partial class SidebarView : UserControl
 
     private void OnSchemaTreeKeyDown(object? sender, KeyEventArgs e)
     {
+        // A rename box inside the tree owns its keys: this handler tunnels ahead of it, and Backspace or Esc taken
+        // here shortened or cleared the search instead of editing or cancelling the name (#210).
+        if (InlineRename.IsForTextBox(e)) return;
         if (e.Key == Key.Escape && _treeSearch.Length > 0) { ClearTreeSearch(); e.Handled = true; }
         else if (e.Key == Key.Back && _treeSearch.Length > 0)
         {
@@ -452,21 +455,11 @@ public partial class SidebarView : UserControl
         if (ScriptOf(sender) is { } script) BeginScriptRename(script);
     }
 
-    /// <summary>
-    /// Turn a script row into an editable box and put the caret in it. The box is already in the template
-    /// (hidden), so it can only be focused once a layout pass has made it visible — hence the posted lookup.
-    /// </summary>
+    /// <summary>Turn a script row into an editable box and put the caret in it (<see cref="InlineRename"/>).</summary>
     private void BeginScriptRename(ScriptItem script)
     {
         script.BeginRename();
-        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-        {
-            var box = ScriptsTree.GetVisualDescendants().OfType<TextBox>()
-                .FirstOrDefault(b => ReferenceEquals(b.DataContext, script));
-            if (box is null) return;
-            box.Focus();
-            box.SelectAll();
-        }, DispatcherPriority.Loaded);
+        InlineRename.FocusBoxWhenShown(script, ScriptsTree);
     }
 
     private async void OnScriptRenameKeyDown(object? sender, KeyEventArgs e)
@@ -621,7 +614,17 @@ public partial class SidebarView : UserControl
         => await PasteConnectionsAsync(null, overrideFolder: true);
 
     private void OnRenameConnectionClick(object? sender, RoutedEventArgs e)
-        => (NodeOf(sender) as ServerNodeViewModel)?.BeginRename();
+    {
+        if (NodeOf(sender) is ServerNodeViewModel server) BeginTreeRename(server);
+    }
+
+    /// <summary>Turn a connection or folder row into an editable box and put the caret in it. Without the focus
+    /// step the keys stayed on the tree row the context menu returned to, and fed its type-ahead search (#210).</summary>
+    private void BeginTreeRename(SchemaNodeViewModel node)
+    {
+        node.BeginRename();
+        InlineRename.FocusBoxWhenShown(node, SchemaTree);
+    }
 
     private async void OnConnectionRenameKeyDown(object? sender, KeyEventArgs e)
     {
@@ -720,7 +723,9 @@ public partial class SidebarView : UserControl
     }
 
     private void OnRenameConnectionFolderClick(object? sender, RoutedEventArgs e)
-        => FolderNodeOf(sender)?.BeginRename();
+    {
+        if (FolderNodeOf(sender) is { } folder) BeginTreeRename(folder);
+    }
 
     private async void OnDeleteConnectionFolderClick(object? sender, RoutedEventArgs e)
     {

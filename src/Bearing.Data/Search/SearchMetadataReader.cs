@@ -38,6 +38,12 @@ namespace Bearing.Data.Search;
 /// <c>_security</c>, <c>_nodes</c> or cluster settings call is made.
 /// </para>
 /// <para>
+/// <b>Older Elasticsearch (#209).</b> The paths follow what the server reports (<see cref="SearchConnectionFactory.SupportedServerAsync"/>,
+/// which refuses one below 6.8): <c>_cat/indices</c> without <c>expand_wildcards</c> before 7.7, and the mappings
+/// typeless on 6.x. A closed index is left out by its <c>status</c> on every version. A mapping that still arrives
+/// typed is unreadable, never "no columns" (<see cref="SearchMappings.Fields"/>).
+/// </para>
+/// <para>
 /// <b>Ids are derived, not read</b> — <see cref="MySqlMetadataReader.StableId"/>, a hash of the name in the empty
 /// schema, resolved back by re-hashing the current relation list (a name the server no longer lists is "not
 /// found"). Index, alias and data-stream names share one namespace on both servers, so the name alone is the key.
@@ -54,10 +60,21 @@ public sealed class SearchMetadataReader : IMetadataReader
     /// are asked for in further requests, so a cluster with many streams never sends a line the server refuses.</summary>
     internal const int MaxStreamMappingPathLength = 2000;
 
-    internal const string IndicesPath = "/_cat/indices?format=json&bytes=b&h=index,docs.count,store.size&expand_wildcards=open";
+    /// <summary><c>_cat/indices</c> as every server from Elasticsearch 7.7 and OpenSearch takes it. The <c>status</c>
+    /// column is asked for too, so a closed index is left out whichever path was sent (<see cref="ParseIndices"/>).</summary>
+    internal const string IndicesPath = LegacyIndicesPath + "&expand_wildcards=open";
+
+    /// <summary><c>_cat/indices</c> before Elasticsearch 7.7, which answers <c>expand_wildcards</c> with 400 and lists
+    /// closed indices (<c>status: close</c>) without it — measured on 6.8.23 and 7.6.2.</summary>
+    internal const string LegacyIndicesPath = "/_cat/indices?format=json&bytes=b&h=index,status,docs.count,store.size";
+
     internal const string AliasesPath = "/_alias";
     internal const string DataStreamsPath = "/_data_stream";
     internal const string MappingsPath = "/*/_mapping?expand_wildcards=open";
+
+    /// <summary>The mapping call on Elasticsearch 6.x: without <c>include_type_name=false</c> its answer nests a type
+    /// level (<c>mappings._doc.properties</c>, measured on 6.8.23). 8.0 removed the parameter, so it is sent on 6.x only.</summary>
+    internal const string TypelessMappingsPath = MappingsPath + "&include_type_name=false";
 
     private const string Schema = "";
 
@@ -99,7 +116,8 @@ public sealed class SearchMetadataReader : IMetadataReader
     /// </summary>
     public async Task<ISchemaSnapshot> LoadSnapshotAsync(string database, CancellationToken ct)
     {
-        var indices = await ReadIndicesAsync(ct).ConfigureAwait(false);
+        var server = await _factory.SupportedServerAsync(ct).ConfigureAwait(false);
+        var indices = await ReadIndicesAsync(server, ct).ConfigureAwait(false);
         var aliases = await ReadAliasesAsync(ct).ConfigureAwait(false);
         var streams = await ReadDataStreamsAsync(ct).ConfigureAwait(false);
 
@@ -123,7 +141,7 @@ public sealed class SearchMetadataReader : IMetadataReader
 
         var mappings = relations.Count == 0
             ? new Dictionary<string, IReadOnlyList<SearchField>>(StringComparer.Ordinal)
-            : await ReadMappingsAsync(MappingsPath, ct).ConfigureAwait(false);
+            : await ReadMappingsAsync(MappingsPathFor(_factory.Engine, server), ct).ConfigureAwait(false);
 
         var unmapped = streams
             .Where(stream => stream.Newest is { } newest && !mappings.ContainsKey(newest))
@@ -208,7 +226,8 @@ public sealed class SearchMetadataReader : IMetadataReader
     /// </summary>
     public async Task<IReadOnlyList<RelationSize>> GetRelationSizesAsync(CancellationToken ct)
     {
-        var indices = await ReadIndicesAsync(ct).ConfigureAwait(false);
+        var server = await _factory.SupportedServerAsync(ct).ConfigureAwait(false);
+        var indices = await ReadIndicesAsync(server, ct).ConfigureAwait(false);
 
         return indices
             .Where(index => index.StoreBytes is not null)
@@ -365,7 +384,19 @@ public sealed class SearchMetadataReader : IMetadataReader
     /// <summary>One alias target with its filter (compact JSON) and routing values, each null when not set.</summary>
     internal sealed record AliasTarget(string Name, string? Filter, string? IndexRouting, string? SearchRouting);
 
-    /// <summary><c>_cat/indices</c> rows, dot-named ones left out.</summary>
+    /// <summary>The <c>_cat/indices</c> path for <paramref name="server"/>: without <c>expand_wildcards</c> on an
+    /// Elasticsearch older than 7.7, which refuses it (<see cref="SearchServer.ExpandsWildcardsOnCat"/>).</summary>
+    internal static string IndicesPathFor(SearchEngine engine, SearchServer server)
+        => server.ExpandsWildcardsOnCat(engine) ? IndicesPath : LegacyIndicesPath;
+
+    /// <summary>The get-mapping path for <paramref name="server"/>: typeless on Elasticsearch 6.x
+    /// (<see cref="SearchServer.NeedsTypelessMappings"/>).</summary>
+    internal static string MappingsPathFor(SearchEngine engine, SearchServer server)
+        => server.NeedsTypelessMappings(engine) ? TypelessMappingsPath : MappingsPath;
+
+    /// <summary><c>_cat/indices</c> rows, dot-named ones left out, and so is a row whose <c>status</c> is not
+    /// <c>open</c> — a closed index, which a server before Elasticsearch 7.7 lists (it cannot be asked not to). A row
+    /// with no <c>status</c> at all is kept: nothing says it is closed.</summary>
     internal static IReadOnlyList<IndexEntry> ParseIndices(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Array) throw new JsonException("_cat/indices answers an array.");
@@ -375,6 +406,7 @@ public sealed class SearchMetadataReader : IMetadataReader
         {
             if (row.ValueKind != JsonValueKind.Object) continue;
             if (Text(row, "index") is not { } name || IsHidden(name)) continue;
+            if (Text(row, "status") is { } status && !string.Equals(status, "open", StringComparison.OrdinalIgnoreCase)) continue;
 
             indices.Add(new IndexEntry(name, WholeNumber(row, "docs.count"), WholeNumber(row, "store.size")));
         }
@@ -471,9 +503,10 @@ public sealed class SearchMetadataReader : IMetadataReader
 
     // ---- reads -------------------------------------------------------------------------------------
 
-    private async Task<IReadOnlyList<IndexEntry>> ReadIndicesAsync(CancellationToken ct)
+    private async Task<IReadOnlyList<IndexEntry>> ReadIndicesAsync(SearchServer server, CancellationToken ct)
     {
-        using var document = await GetJsonAsync(Indices, IndicesPath, SearchConnectionFactory.DefaultResponseLimitBytes, ct)
+        using var document = await GetJsonAsync(
+                Indices, IndicesPathFor(_factory.Engine, server), SearchConnectionFactory.DefaultResponseLimitBytes, ct)
             .ConfigureAwait(false);
 
         return Read(Indices, () => ParseIndices(document.RootElement));
